@@ -18,6 +18,9 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private readonly ConcurrentDictionary<string, bool> _suspended = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _ledValues = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _advertisingLock = new();
+    private readonly AdvertisementLifecycle _hidAdvertising = new();
+    private readonly AdvertisementLifecycle _batteryAdvertising = new();
     private List<ReceiverCandidate> _listed = [];
     private string? _authorizedId;
     private GattSession? _authorizedSession;
@@ -102,10 +105,16 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         try
         {
             await _started.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            if (!IsAdvertising)
+                throw new ProbeFailure("Advertising was lost during startup. Pairing must not continue.");
         }
         catch (TimeoutException)
         {
-            throw new ProbeFailure("Advertising did not start within 10 seconds. Check Windows Bluetooth permissions and policy.");
+            lock (_advertisingLock)
+            {
+                _faulted = true;
+                throw new ProbeFailure($"Advertising did not start within 10 seconds (HID: {_hidAdvertising.LastStatus}; Battery: {_batteryAdvertising.LastStatus}). Windows did not confirm both services. Stop other BLE peripheral apps and check Bluetooth diagnostics; no specific cause has been established.");
+            }
         }
     }
 
@@ -312,9 +321,20 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             throw new ProbeFailure("Probe shutdown was incomplete. Inspect the receiver for held input and Windows Bluetooth state.");
     }
 
-    private bool IsAdvertising => !_faulted && !_stopping &&
-        _provider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started &&
-        _batteryProvider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started;
+    private bool IsAdvertising
+    {
+        get
+        {
+            lock (_advertisingLock)
+            {
+                return !_faulted && !_stopping &&
+                    _hidAdvertising.Progress == AdvertisementProgress.Started &&
+                    _batteryAdvertising.Progress == AdvertisementProgress.Started &&
+                    _provider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started &&
+                    _batteryProvider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started;
+            }
+        }
+    }
 
     private static GattSubscribedClient? FindClient(GattLocalCharacteristic characteristic, string id) =>
         characteristic.SubscribedClients.FirstOrDefault(client =>
@@ -322,20 +342,45 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
 
     private void AdvertisementChanged(GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
-        Console.WriteLine($"Service: {(sender == _provider ? "HID" : "Battery")} | Advertising: {args.Status} | Bluetooth result: {args.Error}");
-        if (args.Status == GattServiceProviderAdvertisementStatus.Started && args.Error == BluetoothError.Success)
+        string service = sender == _provider ? "HID" : "Battery";
+        Console.WriteLine($"Service: {service} | Advertising: {args.Status} | Bluetooth result: {args.Error}");
+        string? failure = null;
+        lock (_advertisingLock)
         {
-            if (IsAdvertising)
+            if (_stopping || _faulted)
+                return;
+            var lifecycle = sender == _provider ? _hidAdvertising : _batteryAdvertising;
+            var status = args.Status switch
+            {
+                GattServiceProviderAdvertisementStatus.Created => AdvertisementStatus.Created,
+                GattServiceProviderAdvertisementStatus.Started => AdvertisementStatus.Started,
+                GattServiceProviderAdvertisementStatus.Aborted => AdvertisementStatus.Aborted,
+                GattServiceProviderAdvertisementStatus.Stopped => AdvertisementStatus.Stopped,
+                _ => AdvertisementStatus.Incomplete
+            };
+            var progress = lifecycle.Observe(status, args.Error != BluetoothError.Success);
+            if (progress == AdvertisementProgress.Failed)
+            {
+                _faulted = true;
+                string detail = args.Error == BluetoothError.Success
+                    ? "Windows supplied no error code; this does not establish a policy or permissions failure."
+                    : $"Windows reported Bluetooth error: {args.Error}.";
+                failure = $"{service} advertising unavailable: {args.Status} / {args.Error}. {detail} Pairing must not continue.";
+            }
+            else if (IsAdvertising)
+            {
                 _started.TrySetResult();
+            }
+            else if (progress == AdvertisementProgress.Waiting && status == AdvertisementStatus.Aborted)
+            {
+                Console.WriteLine($"Service: {service} | Waiting for Started; Aborted / Success can occur during startup (10-second timeout remains active).");
+            }
         }
-        else if (!_stopping && (args.Status is GattServiceProviderAdvertisementStatus.Aborted
-            or GattServiceProviderAdvertisementStatus.Stopped
-            or GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData || args.Error != BluetoothError.Success))
+        if (failure is not null)
         {
-            _faulted = true;
             Forget();
-            _started.TrySetException(new ProbeFailure($"Advertising unavailable: {args.Status} / {args.Error}. Pairing must not continue."));
-            Console.Error.WriteLine("ERROR: Advertising is unavailable or incomplete. Stop the probe; check Bluetooth policy and permissions.");
+            _started.TrySetException(new ProbeFailure(failure));
+            Console.Error.WriteLine($"ERROR: {failure}");
         }
     }
 

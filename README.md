@@ -22,7 +22,7 @@ Native AOT 發佈檔在實體 iPad 驗證文字、滑鼠移動與點擊，才能
 **驗證工具完全不攔截實體鍵鼠，因此本機操作始終留在 Windows。**
 目前沒有背景常駐、設定儲存、自動配對或自動重連。
 
-## 本次驗證結果
+## 初版驗證結果
 
 2026-11-27，程式碼版本 `1518774`，Windows `10.0.26300`、系統安裝的 SDK `10.0.400`：
 
@@ -44,6 +44,33 @@ Native AOT 發佈檔在實體 iPad 驗證文字、滑鼠移動與點擊，才能
 `6900F3E9E958727D4D03BE0EE22FBDF63E16D07A82E3865CDB4AF1192652C90C`。
 本次未啟動藍牙廣播、未配對、未改變 Radio 狀態，也未向接收端送出輸入。
 GATT 建立成功不代表通知回呼或 iPad 相容性已經過實際連線測試。
+
+### 廣播啟動修正
+
+2026-11-27 的實機回報顯示，初版收到 `HID / Aborted / Success` 後立即結束。
+這不是 iPad 不相容的證據，也不能僅據此判定系統原則或權限阻擋。
+[BleHid 的啟動處理紀錄](https://github.com/abhishek-raj/windows-ble-hid/blob/bffb6f7b3a582006dfe1ddef049aac60fc61b84a/src/BleHid.Core/BleHidPeripheral.cs)
+指出 Windows 在正常啟動途中可能先回報 `Aborted`，之後才回報 `Started`。
+
+修正版對 HID 與 Battery 分別追蹤啟動狀態：
+
+- 某個服務尚未成功啟動時，`Aborted / Success` 只會顯示等待訊息；
+  **不是廣播成功，也不會開放配對指引或輸入操作**。
+- 必須兩個服務都回報 `Started / Success` 才繼續，原本的 10 秒逾時不變。
+- 有明確 Bluetooth 錯誤、停止或廣播資料不完整時立即失敗。
+  某服務一旦成功啟動，再回報 `Aborted` 也立即失敗，不會重新當成啟動中。
+- 10 秒內仍未啟動會列出兩個服務最後狀態並退出，不重試、不自動切換 Radio。
+
+事件序列回歸測試已重現初版的過早失敗；修正後再驗證 `Aborted → Started`、
+雙服務各自的啟動歷程、明確錯誤及啟動後中止。
+這些是不接觸藍牙的軟體測試；修正版仍需人工重跑下列 `serve` 命令確認實際廣播，
+不能把狀態測試通過當成已排除所有硬體／Windows 問題。
+上面的初版檔案大小與 SHA-256 不適用於重新發佈的修正版。
+
+本次修正驗證：20 項單元測試全數通過（含 7 項廣播狀態回歸案例）、
+格式檢查通過、Native AOT 發佈成功，單一 EXE 的 `verify-gatt` 成功。
+未執行廣播或配對。修正版發佈檔 SHA-256：
+`CFCAF9166F9B6CF6B209EF737A763DD5E1A87E5D928B3064B6F6B0002B92A1A6`。
 
 ## 開發與發佈
 
@@ -99,7 +126,10 @@ Windows SDK projection 與 C#/WinRT 也使用明確版本，以驗證 trimming /
 .\artifacts\win-x64\KeyHop.Probe.exe serve --confirm-built-in
 ```
 
-1. 確認兩個服務的廣播狀態均為 `Started`，沒有錯誤。否則停止，不繼續配對。
+1. 初始出現 `Aborted / Success` 與等待訊息時，讓程式繼續等待，最多 10 秒。
+   確認兩個服務的廣播狀態均為 `Started`，且程式顯示配對指引，才繼續。
+   若明確失敗或逾時退出，停止配對。可先關閉其他 BLE 周邊程式後重試，
+   並提供 HID / Battery 完整狀態序列；不要因這個訊息就移除既有配對或更換驅動。
 2. 在 iPad「設定 > 藍牙」尋找 Windows 電腦名稱，並處理兩端系統配對提示。
    名稱不一定是 KeyHop；只接受預期 iPad 的配對。不要錄製或提交配對 PIN。
 3. 執行 `receivers`。這只列出已訂閱至少一個 HID 報告的裝置，
