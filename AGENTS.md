@@ -29,7 +29,7 @@
 ## Engineering practices
 
 - Keep platform-independent HID encoding and state rules separate from Windows Bluetooth integration. Use Windows' native GATT server APIs; do not publish restricted services such as DIS.
-- Only the HID `GattServiceProvider` requests a connectable advertisement (`IsConnectable = true`). Publish auxiliary services such as Battery with `IsConnectable = false` and `IsDiscoverable = true`; `IsDiscoverable` controls whether a connected receiver can query the service.
+- Only the HID `GattServiceProvider` requests a connectable advertisement (`IsConnectable = true`). Publish auxiliary services such as Battery with `IsConnectable = false` and `IsDiscoverable = true`. Report Battery publication separately; recheck current HID advertising after asynchronous startup waits before allowing pairing guidance.
 - Prefer small, typed implementations and source-generated serialization/interoperability compatible with trimming and AOT. Treat compiler, trimming, and AOT warnings as defects, not warnings to suppress.
 - Surface capability, policy, authorization, transport, and configuration failures clearly. No swallowed exceptions or success-shaped fallback states.
 - Write user-facing console messages in Traditional Chinese (zh-TW) with UTF-8 output. Keep command tokens, protocol identifiers, and raw diagnostic codes unchanged.

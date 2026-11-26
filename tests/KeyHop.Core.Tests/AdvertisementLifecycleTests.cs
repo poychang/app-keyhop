@@ -14,7 +14,7 @@ public sealed class AdvertisementLifecycleTests
     }
 
     [Fact]
-    public void EachServiceMustStartAndAnAlreadyStartedServiceMustNotIgnoreAbort()
+    public void ServiceLifecyclesRemainIndependentAndFailuresAreTerminal()
     {
         var hid = new AdvertisementLifecycle();
         var battery = new AdvertisementLifecycle();

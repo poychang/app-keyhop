@@ -61,7 +61,8 @@ GATT 建立成功不代表通知回呼或 iPad 相容性已經過實際連線測
 [BleHid 的啟動處理紀錄](https://github.com/abhishek-raj/windows-ble-hid/blob/bffb6f7b3a582006dfe1ddef049aac60fc61b84a/src/BleHid.Core/BleHidPeripheral.cs)
 指出 Windows 在正常啟動途中可能先回報 `Aborted`，之後才回報 `Started`。
 
-修正版對 HID 與 Battery 分別追蹤啟動狀態：
+當時的修正版（`805ba03`）對 HID 與 Battery 分別追蹤啟動狀態；
+目前 Battery 的門檻已依下節調整：
 
 - 某個服務尚未成功啟動時，`Aborted / Success` 只會顯示等待訊息；
   **不是廣播成功，也不會開放配對指引或輸入操作**。
@@ -85,13 +86,16 @@ GATT 建立成功不代表通知回呼或 iPad 相容性已經過實際連線測
 ### 電量服務發佈修正
 
 2026-11-27 的實機回報重複出現：`鍵鼠 HID：Started；電量 Battery：Created`，
-10 秒後退出。原因是 Battery 服務原本設定為 `IsConnectable = true`、
-`IsDiscoverable = false`，與 Windows 的語意相反：
+10 秒後退出。程式當時要求兩個服務都為 `Started`，因此即使 HID 已啟動，
+Battery 停在 `Created` 仍會使整體啟動逾時。**Windows 為何未啟動 Battery 尚未實測確認**；
+不能僅憑此訊息判定是 iPad、硬體、原則或資源競爭問題。
+舊版 Battery 設定為 `IsConnectable = true`、`IsDiscoverable = false`：
 
 - [Microsoft BluetoothLE 官方範例](https://github.com/microsoft/Windows-universal-samples/blob/main/Samples/BluetoothLE/cs/Scenario3_ServerForeground.xaml.cs)
   說明 `IsDiscoverable` 決定遠端能否查詢此服務；`IsConnectable` 則會嘗試另外送出廣播請求。
   同一範例說明 `Aborted` 可能代表資源競爭。
-- 因此舊設定讓 Battery 與 HID 爭用廣播，且即使發佈成功，iPad 也查不到 Battery 服務。
+- 依該範例，舊設定不符合「由 HID 提供可連線廣播、Battery 供連線後查詢」的用途。
+  改正設定可避免額外要求可連線廣播，但仍須實測才能確認此機的 Battery 發佈結果。
 - [BleHid](https://github.com/abhishek-raj/windows-ble-hid/blob/bffb6f7b3a582006dfe1ddef049aac60fc61b84a/src/BleHid.Core/BleHidPeripheral.cs)
   只對 HID 啟動廣播，上游宣稱 iPhone 可接收輸入；iPadOS 在上游仍未測。
 
@@ -103,13 +107,27 @@ GATT 建立成功不代表通知回呼或 iPad 相容性已經過實際連線測
 - Battery 發佈狀態會在 HID 啟動後最多再等 2 秒顯示，`status` 也會顯示；
   未確認或失效時只警告，不中止鍵鼠驗證。
   這項取捨尚未經 iPad 實測，iPad 是否要求 Battery 服務仍是驗收要記錄的項目。
+- 這段等待結束後，再檢查 HID 的生命週期、Windows 當下狀態及錯誤／停止旗標。
+  即使 HID 曾回報 `Started`，等待 Battery 期間失效也會退出，不顯示配對指引。
 
-先前實機回報「PC 與 iPad 顯示已連線」，最可能發生在 HID 已啟動、
-程式尚未逾時退出的 10 秒內；那只代表配對／連線，不代表 HID 報告通道已就緒。
+先前使用者回報「PC 與 iPad 顯示已連線」，是正向進展，但無法從現有紀錄判定
+連線相對於程式逾時的時序；系統連線標示也不代表 HID 報告通道已就緒。
 本修正只用非廣播的 `verify-gatt` 與單元測試驗證，實際廣播仍須人工重跑 `serve`。
-驗證結果：建置 0 warnings、20 項單元測試通過、格式檢查通過、Native AOT 發佈成功，
-原生 `verify-gatt` 結束碼 0。本修正發佈檔 4,777,984 bytes，SHA-256：
+首輪設定修正（`74d7668`）的驗證結果：建置 0 warnings、20 項單元測試通過、
+格式檢查通過、Native AOT 發佈成功，原生 `verify-gatt` 結束碼 0。
+當時發佈檔 4,777,984 bytes，SHA-256：
 `4DA5EE238A8D33F7988D010AA0F901717E2527E113DBDDA1BD5B7057DF42809B`。
+此雜湊不適用於後續加入 HID 等待後檢查的發佈檔。
+
+啟動等待邏輯集中在可無硬體測試的 `AdvertisementStartup.WaitAsync`。
+回歸案例涵蓋 HID 已啟動而 Battery 持續 `Created`、等待期間 HID 中止／停止／
+資料不完整／明確錯誤、等待逾時時即時狀態失效、取消，以及 HID 本身未啟動的
+10 秒逾時。沒有等待後檢查的版本已重現 5 個失敗案例。
+修正後 28 項測試全部通過（含 8 項啟動等待案例），格式檢查及 Native AOT 發佈通過；
+新版 `verify-gatt` 結束碼 0，未確認的 `serve` 結束碼 2，PE 的 CLR header RVA 為 0。
+發佈目錄只有單一 EXE，4,781,056 bytes，SHA-256：
+`30A8BE901A8BADAD002F6831AEA9C6E7E0A5D75E9F3B422455911AD0F9EEB732`。
+**本次未執行廣播、配對或輸入測試；尚不能宣稱實機逾時已排除或 iPad 相容性通過。**
 
 ## 開發與發佈
 
@@ -213,6 +231,7 @@ Windows SDK projection 與 C#/WinRT 也使用明確版本，以驗證 trimming /
 | 接收端 | iPad 型號、iPadOS 版本；不填個人裝置名稱或識別碼 |
 | 純軟體條件 | 無外接轉接器、未更換驅動、接收端未安裝配套 App |
 | 配對與通道 | 配對結果、鍵盤與滑鼠訂閱、手動授權後的狀態 |
+| 服務啟動 | HID 是否持續 `Started`、Battery 是否確認發佈、是否不再出現原本的雙服務逾時 |
 | 文字 | 實際收到的固定測試字串、配置、修飾鍵及是否有卡鍵 |
 | 指標 | 設定變更前／後的指標可見性、四方向移動 |
 | 點擊與捲動 | 點擊結果、按鈕放開、滾輪結果 |

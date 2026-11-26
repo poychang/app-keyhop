@@ -93,8 +93,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _advertisingRequested = true;
-        // IsDiscoverable lets a connected receiver query the service; IsConnectable requests a
-        // separate advertisement, which would compete with HID for the radio.
+        // Only HID requests connectable advertising; publish Battery for service discovery.
         _batteryProvider.StartAdvertising(new GattServiceProviderAdvertisingParameters
         {
             IsConnectable = false,
@@ -107,8 +106,8 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         });
         try
         {
-            await _started.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-            if (!IsAdvertising)
+            if (!await AdvertisementStartup.WaitAsync(
+                _started.Task, _batteryStarted.Task, () => IsAdvertising, cancellationToken))
                 throw new ProbeFailure("廣播在啟動過程中失效。請勿繼續配對。");
         }
         catch (TimeoutException)
@@ -119,9 +118,6 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                 throw new ProbeFailure($"鍵鼠（HID）廣播未在 10 秒內啟動（事件狀態：{_hidAdvertising.LastStatus}；系統狀態：{_provider.AdvertisementStatus}；電量 Battery 發佈：{_batteryProvider.AdvertisementStatus}）。請先關閉其他 BLE 周邊程式並檢查藍牙診斷；目前尚未確定原因。");
             }
         }
-        // Battery status arrives independently; give it a short grace period before reporting.
-        await Task.WhenAny(_batteryStarted.Task, Task.Delay(TimeSpan.FromSeconds(2), cancellationToken));
-        cancellationToken.ThrowIfCancellationRequested();
         Console.WriteLine(IsBatteryPublished
             ? "電量服務（Battery）：已發佈（Started），iPad 連線後可查詢。"
             : $"警告：電量服務（Battery）尚未確認發佈（系統狀態：{_batteryProvider.AdvertisementStatus}）。鍵鼠驗證可繼續，但請在驗收紀錄註記此狀態。");
