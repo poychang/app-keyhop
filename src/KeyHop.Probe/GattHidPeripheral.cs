@@ -58,7 +58,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var result = await GattServiceProvider.CreateAsync(Uuid(0x1812)).AsTask(timeout.Token);
         if (result.Error != BluetoothError.Success || result.ServiceProvider is null)
-            throw new ProbeFailure($"HID service creation failed: {result.Error}. Policy or platform restrictions may prevent this computer from using KeyHop.");
+            throw new ProbeFailure($"HID 服務建立失敗（{result.Error}）。系統原則或平台限制可能使此電腦無法使用 KeyHop。");
 
         var service = result.ServiceProvider.Service;
         await CreateCharacteristicAsync(service, 0x2A4A, GattCharacteristicProperties.Read,
@@ -82,7 +82,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         await AddReportReferenceAsync(leds, HidReports.KeyboardReportId, 2, timeout.Token);
         var battery = await GattServiceProvider.CreateAsync(Uuid(0x180F)).AsTask(timeout.Token);
         if (battery.Error != BluetoothError.Success || battery.ServiceProvider is null)
-            throw new ProbeFailure($"Battery service creation failed: {battery.Error}.");
+            throw new ProbeFailure($"電量服務建立失敗（{battery.Error}）。");
         // Fixed synthetic battery level for the probe, not the PC's measured charge.
         await CreateCharacteristicAsync(battery.ServiceProvider.Service, 0x2A19,
             GattCharacteristicProperties.Read, [100], GattProtectionLevel.Plain, timeout.Token);
@@ -106,14 +106,14 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         {
             await _started.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
             if (!IsAdvertising)
-                throw new ProbeFailure("Advertising was lost during startup. Pairing must not continue.");
+                throw new ProbeFailure("廣播在啟動過程中失效。請勿繼續配對。");
         }
         catch (TimeoutException)
         {
             lock (_advertisingLock)
             {
                 _faulted = true;
-                throw new ProbeFailure($"Advertising did not start within 10 seconds (HID: {_hidAdvertising.LastStatus}; Battery: {_batteryAdvertising.LastStatus}). Windows did not confirm both services. Stop other BLE peripheral apps and check Bluetooth diagnostics; no specific cause has been established.");
+                throw new ProbeFailure($"廣播未在 10 秒內啟動（鍵鼠 HID：{_hidAdvertising.LastStatus}；電量 Battery：{_batteryAdvertising.LastStatus}）。Windows 未確認兩個服務都已啟動。請先關閉其他 BLE 周邊程式並檢查藍牙診斷；目前尚未確定原因。");
             }
         }
     }
@@ -131,32 +131,32 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
             if (device is null)
-                throw new ProbeFailure("Windows could not resolve a subscribed receiver. Reconnect and run receivers again.");
+                throw new ProbeFailure("Windows 無法取得已訂閱接收端的資訊。請重新連線後再執行 receivers。");
             string name = DisplayName(device.Name);
             candidates.Add(new(id, name));
-            Console.WriteLine($"{candidates.Count}. {name} | Paired: {device.DeviceInformation.Pairing.IsPaired} | Keyboard: {FindClient(_keyboard, id) is not null} | Mouse: {FindClient(_mouse, id) is not null}");
+            Console.WriteLine($"{candidates.Count}. {name} | 已配對：{(device.DeviceInformation.Pairing.IsPaired ? "是" : "否")} | 鍵盤通道：{(FindClient(_keyboard, id) is not null ? "已連線" : "未連線")} | 滑鼠通道：{(FindClient(_mouse, id) is not null ? "已連線" : "未連線")}");
         }
         _listed = candidates;
         if (candidates.Count == 0)
-            Console.WriteLine("No HID subscribers. Pair the iPad, then wait for BOTH report subscriptions; pairing alone is not readiness.");
+            Console.WriteLine("目前沒有 HID 訂閱者。請先配對 iPad，再等待鍵盤與滑鼠兩個報告通道都完成訂閱；只有配對不代表已就緒。");
         else
-            Console.WriteLine("Verify the receiver name against your physical iPad, then enter authorize <number>. Names alone are not identity proof.");
+            Console.WriteLine("請對照手上的 iPad 確認接收端名稱，再輸入 authorize <編號>。名稱本身不足以證明裝置身分。");
     }
 
     public async Task AuthorizeAsync(int number, CancellationToken cancellationToken)
     {
         if (number < 1 || number > _listed.Count)
-            throw new ProbeFailure("Choose a number from the most recent receivers list.");
+            throw new ProbeFailure("請選擇最近一次 receivers 清單中的編號。");
         var candidate = _listed[number - 1];
         if (Volatile.Read(ref _authorizedId) is not null)
         {
             bool released = await ReleaseAsync();
             Forget();
             if (!released)
-                throw new ProbeFailure("Previous receiver release failed. Check for held input before selecting another receiver.");
+                throw new ProbeFailure("無法向前一個接收端送達放開報告。選擇其他接收端前，請先確認是否有按鍵或滑鼠按鈕卡住。");
         }
         var keyboard = FindClient(_keyboard, candidate.Id)
-            ?? throw new ProbeFailure("The selected keyboard channel is no longer connected. Run receivers again.");
+            ?? throw new ProbeFailure("選取的鍵盤通道已斷線。請重新執行 receivers。");
         Volatile.Write(ref _authorizedId, candidate.Id);
         var session = keyboard.Session;
         _authorizedSession = session;
@@ -164,9 +164,9 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         if (await GetStateAsync(cancellationToken) != ReceiverState.Ready)
         {
             Forget();
-            throw new ProbeFailure("Authorization requires the same paired receiver on both active, non-suspended report channels.");
+            throw new ProbeFailure("授權要求鍵盤與滑鼠報告通道都連至同一個已配對接收端，且兩個通道都已連線、未暫停。");
         }
-        Console.WriteLine($"Authorized for this process only: {candidate.Name}. Input destination remains Windows; tests require explicit commands.");
+        Console.WriteLine($"已授權（僅限此次程序）：{candidate.Name}。輸入目的地仍是 Windows；測試須手動輸入指令。");
     }
 
     public async Task<ReceiverState> GetStateAsync(CancellationToken cancellationToken)
@@ -199,15 +199,15 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private async Task SendAsync(GattLocalCharacteristic characteristic, byte[] report, CancellationToken cancellationToken)
     {
         if (await GetStateAsync(cancellationToken) != ReceiverState.Ready)
-            throw new ProbeFailure("Receiver readiness was lost. No test input was sent; local input remains in Windows.");
+            throw new ProbeFailure("接收端已失去就緒狀態。未傳送本次測試輸入；本機輸入仍留在 Windows。");
         string? id = Volatile.Read(ref _authorizedId);
         if (id is null)
-            throw new ProbeFailure("Receiver authorization was revoked before notification.");
+            throw new ProbeFailure("傳送通知前，接收端授權已被撤銷。");
         var client = FindClient(characteristic, id);
         if (client is null || report.Length > client.MaxNotificationSize)
-            throw new ProbeFailure("The authorized report channel is unavailable or its notification size is too small.");
+            throw new ProbeFailure("已授權的報告通道無法使用，或其可接受的通知大小不足。");
         if (id != Volatile.Read(ref _authorizedId) || !IsAdvertising || _suspended.GetValueOrDefault(id))
-            throw new ProbeFailure("Receiver readiness changed before notification. No new report was sent.");
+            throw new ProbeFailure("傳送通知前，接收端的就緒狀態已改變。未傳送新的報告。");
         if (characteristic == _keyboard)
             Volatile.Write(ref _keyboardValue, report);
         else
@@ -217,7 +217,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         // Never use the overload that notifies all subscribers.
         var result = await characteristic.NotifyValueAsync(Buffer(report), client).AsTask(timeout.Token);
         if (result.Status != GattCommunicationStatus.Success)
-            throw new ProbeFailure($"Report notification failed: {result.Status}. Delivery and key release cannot be guaranteed.");
+            throw new ProbeFailure($"報告通知傳送失敗（{result.Status}）。無法保證輸入或放開報告已送達。");
     }
 
     public async Task<bool> ReleaseAsync()
@@ -226,7 +226,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         Volatile.Write(ref _mouseValue, HidReports.Mouse());
         if (Volatile.Read(ref _authorizedId) is null)
         {
-            Console.Error.WriteLine("WARNING: No authorized receiver; remote key/button release cannot be delivered.");
+            Console.Error.WriteLine("警告：目前沒有已授權的接收端，無法傳送遠端按鍵與滑鼠按鈕的放開報告。");
             return false;
         }
         bool success = true;
@@ -238,17 +238,17 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             }
             catch (ProbeFailure exception)
             {
-                Console.Error.WriteLine($"WARNING: Release failed. {exception.Message}");
+                Console.Error.WriteLine($"警告：放開報告傳送失敗。{exception.Message}");
                 success = false;
             }
             catch (OperationCanceledException)
             {
-                Console.Error.WriteLine("WARNING: Release timed out; inspect the iPad for held keys/buttons.");
+                Console.Error.WriteLine("警告：放開報告傳送逾時；請檢查 iPad 是否仍有按鍵或滑鼠按鈕卡住。");
                 success = false;
             }
             catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
             {
-                ProbeErrors.WritePlatformFailure("Release", exception);
+                ProbeErrors.WritePlatformFailure("傳送放開報告", exception);
                 success = false;
             }
         }
@@ -265,7 +265,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             session.SessionStatusChanged -= SessionStatusChanged;
         Volatile.Write(ref _keyboardValue, HidReports.Keyboard());
         Volatile.Write(ref _mouseValue, HidReports.Mouse());
-        Console.WriteLine("Authorization cleared. Input destination: Windows. Windows Bluetooth pairing is unchanged.");
+        Console.WriteLine("已清除授權。輸入目的地：Windows。Windows 藍牙配對保持不變。");
     }
 
     public async ValueTask DisposeAsync()
@@ -298,7 +298,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                         }
                         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
                         {
-                            ProbeErrors.WritePlatformFailure("Stop advertising", exception);
+                            ProbeErrors.WritePlatformFailure("停止廣播", exception);
                             stopped = false;
                         }
                     }
@@ -315,10 +315,10 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             _control.WriteRequested -= WriteRequested;
             _suspended.Clear();
             _ledValues.Clear();
-            Console.WriteLine("Probe stopped. Input destination: Windows.");
+            Console.WriteLine("驗證工具已停止。輸入目的地：Windows。");
         }
         if (!released || !stopped)
-            throw new ProbeFailure("Probe shutdown was incomplete. Inspect the receiver for held input and Windows Bluetooth state.");
+            throw new ProbeFailure("驗證工具未能完整關閉。請檢查接收端是否有按鍵或滑鼠按鈕卡住，並確認 Windows 藍牙狀態。");
     }
 
     private bool IsAdvertising
@@ -342,8 +342,18 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
 
     private void AdvertisementChanged(GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
-        string service = sender == _provider ? "HID" : "Battery";
-        Console.WriteLine($"Service: {service} | Advertising: {args.Status} | Bluetooth result: {args.Error}");
+        string service = sender == _provider ? "鍵鼠（HID）" : "電量（Battery）";
+        string description = args.Status switch
+        {
+            GattServiceProviderAdvertisementStatus.Created => "已建立",
+            GattServiceProviderAdvertisementStatus.Started => "已啟動",
+            GattServiceProviderAdvertisementStatus.Aborted => "中止",
+            GattServiceProviderAdvertisementStatus.Stopped => "已停止",
+            GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData => "已啟動但資料不完整",
+            _ => "未知狀態"
+        };
+        string result = args.Error == BluetoothError.Success ? "未提供錯誤（Success）" : $"錯誤（{args.Error}）";
+        Console.WriteLine($"服務：{service} | 廣播：{description}（{args.Status}） | 藍牙結果：{result}");
         string? failure = null;
         lock (_advertisingLock)
         {
@@ -363,9 +373,9 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             {
                 _faulted = true;
                 string detail = args.Error == BluetoothError.Success
-                    ? "Windows supplied no error code; this does not establish a policy or permissions failure."
-                    : $"Windows reported Bluetooth error: {args.Error}.";
-                failure = $"{service} advertising unavailable: {args.Status} / {args.Error}. {detail} Pairing must not continue.";
+                    ? "Windows 未提供錯誤碼，不能據此判定是系統原則或權限問題。"
+                    : $"Windows 回報藍牙錯誤：{args.Error}。";
+                failure = $"{service}廣播無法使用：{description}（{args.Status} / {args.Error}）。{detail}請勿繼續配對。";
             }
             else if (IsAdvertising)
             {
@@ -373,14 +383,14 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             }
             else if (progress == AdvertisementProgress.Waiting && status == AdvertisementStatus.Aborted)
             {
-                Console.WriteLine($"Service: {service} | Waiting for Started; Aborted / Success can occur during startup (10-second timeout remains active).");
+                Console.WriteLine($"服務：{service} | 等待廣播啟動（Started）；啟動途中可能出現 Aborted / Success，仍以 10 秒為逾時上限。");
             }
         }
         if (failure is not null)
         {
             Forget();
             _started.TrySetException(new ProbeFailure(failure));
-            Console.Error.WriteLine($"ERROR: {failure}");
+            Console.Error.WriteLine($"錯誤：{failure}");
         }
     }
 
@@ -389,7 +399,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         if (args.Status != GattSessionStatus.Active)
         {
             Forget();
-            Console.Error.WriteLine("WARNING: Receiver disconnected. Release delivery cannot be guaranteed. Reauthorization is required.");
+            Console.Error.WriteLine("警告：接收端已斷線，無法保證放開報告已送達。重新連線後須再次授權。");
         }
     }
 
@@ -401,14 +411,14 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             if (id is not null && (FindClient(_keyboard, id) is null || FindClient(_mouse, id) is null))
             {
                 Forget();
-                Console.Error.WriteLine("WARNING: Report subscription lost. Remote release may be impossible; local input remains in Windows.");
+                Console.Error.WriteLine("警告：報告訂閱已中斷，可能無法向遠端傳送放開報告；本機輸入仍留在 Windows。");
             }
-            Console.WriteLine("HID subscriptions changed. Use receivers/status to check the paired target.");
+            Console.WriteLine("HID 訂閱已變更。請用 receivers 或 status 檢查已配對的目標裝置。");
         }
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
             _faulted = true;
-            ProbeErrors.WritePlatformFailure("Subscription update", exception);
+            ProbeErrors.WritePlatformFailure("更新訂閱", exception);
         }
     }
 
@@ -420,7 +430,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             var request = await args.GetRequestAsync();
             if (request is null)
             {
-                Console.Error.WriteLine("WARNING: GATT read expired before it could be answered.");
+                Console.Error.WriteLine("警告：GATT 讀取要求在回覆前已逾時。");
                 return;
             }
             string id = args.Session.DeviceId.Id;
@@ -438,7 +448,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
             _faulted = true;
-            ProbeErrors.WritePlatformFailure("GATT read", exception);
+            ProbeErrors.WritePlatformFailure("GATT 讀取", exception);
         }
         finally
         {
@@ -454,7 +464,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             var request = await args.GetRequestAsync();
             if (request is null)
             {
-                Console.Error.WriteLine("WARNING: GATT write expired before it could be answered.");
+                Console.Error.WriteLine("警告：GATT 寫入要求在回覆前已逾時。");
                 return;
             }
             if (request.Offset != 0 || request.Value.Length != 1)
@@ -476,7 +486,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                 if (value == 0 && id == Volatile.Read(ref _authorizedId))
                 {
                     Forget();
-                    Console.WriteLine("Receiver suspended HID. Reauthorize after it resumes; local input remains in Windows.");
+                    Console.WriteLine("接收端已暫停 HID。恢復後須重新授權；本機輸入仍留在 Windows。");
                 }
             }
             else
@@ -489,7 +499,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
             _faulted = true;
-            ProbeErrors.WritePlatformFailure("GATT write", exception);
+            ProbeErrors.WritePlatformFailure("GATT 寫入", exception);
         }
         finally
         {
@@ -499,7 +509,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
 
     private static void RejectWrite(GattWriteRequest request, byte error)
     {
-        Console.Error.WriteLine($"WARNING: Invalid HID write rejected (ATT error 0x{error:X2}).");
+        Console.Error.WriteLine($"警告：已拒絕無效的 HID 寫入（ATT 錯誤碼 0x{error:X2}）。");
         if (request.Option == GattWriteOption.WriteWithResponse)
             request.RespondWithProtocolError(error);
     }
@@ -518,7 +528,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             parameters.StaticValue = Buffer(value);
         var result = await service.CreateCharacteristicAsync(Uuid(uuid), parameters).AsTask(cancellationToken);
         if (result.Error != BluetoothError.Success || result.Characteristic is null)
-            throw new ProbeFailure($"GATT characteristic 0x{uuid:X4} creation failed: {result.Error}.");
+            throw new ProbeFailure($"GATT 特徵 0x{uuid:X4} 建立失敗（{result.Error}）。");
         return result.Characteristic;
     }
 
@@ -531,7 +541,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             ReadProtectionLevel = GattProtectionLevel.Plain
         }).AsTask(cancellationToken);
         if (result.Error != BluetoothError.Success)
-            throw new ProbeFailure($"Report reference creation failed: {result.Error}.");
+            throw new ProbeFailure($"報告參照描述元建立失敗（{result.Error}）。");
     }
 
     private static Guid Uuid(ushort value) => new($"0000{value:x4}-0000-1000-8000-00805f9b34fb");
@@ -544,6 +554,6 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     }
 
     private static string DisplayName(string name) =>
-        string.IsNullOrWhiteSpace(name) ? "(unnamed receiver)" :
+        string.IsNullOrWhiteSpace(name) ? "（未命名的接收端）" :
         new string(name.Where(character => !char.IsControl(character)).Take(80).ToArray());
 }

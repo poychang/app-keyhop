@@ -31,6 +31,7 @@
 - Keep platform-independent HID encoding and state rules separate from Windows Bluetooth integration. Use Windows' native GATT server APIs; do not publish restricted services such as DIS.
 - Prefer small, typed implementations and source-generated serialization/interoperability compatible with trimming and AOT. Treat compiler, trimming, and AOT warnings as defects, not warnings to suppress.
 - Surface capability, policy, authorization, transport, and configuration failures clearly. No swallowed exceptions or success-shaped fallback states.
+- Write user-facing console messages in Traditional Chinese (zh-TW) with UTF-8 output. Keep command tokens, protocol identifiers, and raw diagnostic codes unchanged.
 - Test report bytes, authorization/readiness transitions, and failure recovery without touching Bluetooth. Add hardware checks for claims that cannot be established in software.
 - Use only original implementation or appropriately licensed dependencies. Reference projects are evidence and inspiration, not code to copy without license review.
 - Document reproducible build, test, publish, and opt-in hardware-validation commands as they become available. Distinguish locally measured results from upstream claims.

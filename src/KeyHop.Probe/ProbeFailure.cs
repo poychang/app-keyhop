@@ -10,5 +10,5 @@ internal static class ProbeErrors
         exception is COMException or UnauthorizedAccessException;
 
     public static void WritePlatformFailure(string operation, Exception exception) =>
-        Console.Error.WriteLine($"ERROR: {operation} failed (HRESULT 0x{exception.HResult:X8}). Local input remains in Windows.");
+        Console.Error.WriteLine($"錯誤：{operation}失敗（HRESULT 0x{exception.HResult:X8}）。本機輸入仍留在 Windows。");
 }
