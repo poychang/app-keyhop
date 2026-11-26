@@ -1,0 +1,44 @@
+# KeyHop contributor instructions
+
+## Source of truth and implementation gates
+
+- Read [the product specification](app-keyhop.md) and [the execution plan](app-keyhop.plan.md) before changing product behavior.
+- Follow the plan in order. First build a minimal BLE keyboard/mouse probe and publish that same program as a .NET 10 Native AOT single executable.
+- Do not implement the full input capture, edge switching, tray application, or Fluent 2 UI until a physical iPad receives text, pointer movement, and clicks from the built-in Bluetooth adapter using the published executable.
+- Compilation, simulated tests, successful pairing, and another receiver's results do not satisfy the iPad gate. Record untested items explicitly.
+- If iPad compatibility or Native AOT fails, stop subsequent stages and request a product decision. Do not silently change hardware requirements, receiver, runtime, or deployment format.
+
+## Product boundaries
+
+- Windows sender, one intended paired HOGP receiver, built-in Bluetooth only. No external adapter workaround, driver replacement, independent Bluetooth stack, network transport, cloud service, or receiver-side app.
+- Target .NET 10 and Native AOT. Later UI must follow Fluent 2, support keyboard access and light/dark themes, and remain in the system tray.
+- iPad is mandatory for v1; all other receivers are unverified candidates until measured.
+- Single monitor only for v1. Exclude clipboard/file transfer, reverse control, touch gestures, automatic startup, and automatic updates.
+
+## Safety and privacy invariants
+
+- Local input must remain usable before the authorized receiver's keyboard and mouse notification channels are ready.
+- Authorization, pairing, connection, subscription, and current input destination are separate states. Never broadcast input to arbitrary subscribers.
+- On disconnect, stop, suspension, lock, or error, immediately restore local input; never wait on Bluetooth to release local capture.
+- On an ordinary return, attempt all-keys/all-buttons-up reports. Connection loss can prevent delivery; report that honestly.
+- A force-return shortcut must work independently of remote pointer estimation. Do not promise interception of secure desktop or system-reserved operations.
+- Never record actual keystrokes, mouse activity, credentials, Bluetooth addresses, or persistent device identifiers in diagnostics or source control. Store eventual device authorization privately per user, with an explicit forget operation.
+- Probe commands must not capture physical input. Send synthetic test reports only after explicit user action and verification of one expected paired receiver.
+- Do not enable radios, pair/unpair devices, or advertise Bluetooth automatically during builds/tests. Hardware tests are opt-in and require a built-in adapter and a physical iPad.
+
+## Engineering practices
+
+- Keep platform-independent HID encoding and state rules separate from Windows Bluetooth integration. Use Windows' native GATT server APIs; do not publish restricted services such as DIS.
+- Prefer small, typed implementations and source-generated serialization/interoperability compatible with trimming and AOT. Treat compiler, trimming, and AOT warnings as defects, not warnings to suppress.
+- Surface capability, policy, authorization, transport, and configuration failures clearly. No swallowed exceptions or success-shaped fallback states.
+- Test report bytes, authorization/readiness transitions, and failure recovery without touching Bluetooth. Add hardware checks for claims that cannot be established in software.
+- Use only original implementation or appropriately licensed dependencies. Reference projects are evidence and inspiration, not code to copy without license review.
+- Document reproducible build, test, publish, and opt-in hardware-validation commands as they become available. Distinguish locally measured results from upstream claims.
+- Keep changes focused. Preserve the specification's original intent; update product documents only for changed commitments, gates, or measured compatibility constraints.
+- Never claim a supported iPad/iPadOS/hardware combination without recorded physical test evidence, including pointer settings and recovery results.
+
+## Version control
+
+- Commit coherent, verified milestones: contributor guidance, minimal protocol/probe implementation, and validation/documentation.
+- Stage explicit paths; keep build artifacts, private device data, and local test evidence containing identifiers out of Git.
+- Include a concise explanation of verification and any unpassed hardware gates in handoff notes.
