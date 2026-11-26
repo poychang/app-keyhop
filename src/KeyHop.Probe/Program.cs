@@ -121,11 +121,11 @@ internal static class Program
                         if (!await peripheral.ReleaseAsync())
                             throw new ProbeFailure("無法送達放開報告。請檢查 iPad 是否仍有按鍵或滑鼠按鈕卡住。");
                         break;
-                    case ["text"] or ["move"] or ["click"] or ["wheel"]:
-                        await RunSyntheticInputAsync(peripheral, command[0], cancellationToken);
+                    case ["text"] or ["click"] or ["move", ..] or ["wheel", ..]:
+                        await RunSyntheticInputAsync(peripheral, command, cancellationToken);
                         break;
                     default:
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、status、text、move、click、wheel、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、status、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -146,43 +146,94 @@ internal static class Program
         }
     }
 
-    private static async Task RunSyntheticInputAsync(
-        GattHidPeripheral peripheral, string command, CancellationToken cancellationToken)
+    private static byte[][]? CreateMouseTestReports(string[] command)
     {
+        string usage = command[0] == "move"
+            ? $"move 用法：move 或 move <X> <Y>；X、Y 須為 {-MouseTestReports.MaximumMovement} 到 {MouseTestReports.MaximumMovement} 的整數，且不可同時為 0。例如 move 300 300。"
+            : $"wheel 用法：wheel 或 wheel <刻度>；刻度須為 {-MouseTestReports.MaximumWheelSteps} 到 {MouseTestReports.MaximumWheelSteps} 的非零整數。例如 wheel -5。";
+        try
+        {
+            return command switch
+            {
+                ["text"] or ["move"] or ["click"] or ["wheel"] => null,
+                ["move", var x, var y] when int.TryParse(x, out int dx) && int.TryParse(y, out int dy) =>
+                    MouseTestReports.Move(dx, dy),
+                ["wheel", var value] when int.TryParse(value, out int steps) =>
+                    MouseTestReports.Wheel(steps),
+                _ => throw new ProbeFailure(usage)
+            };
+        }
+        catch (ArgumentException)
+        {
+            throw new ProbeFailure(usage);
+        }
+    }
+
+    private static async Task RunSyntheticInputAsync(
+        GattHidPeripheral peripheral, string[] command, CancellationToken cancellationToken)
+    {
+        byte[][]? mouseReports = CreateMouseTestReports(command);
         if (await peripheral.GetStateAsync(cancellationToken) != ReceiverState.Ready)
             throw new ProbeFailure("接收端必須已配對並獲得授權，而且鍵盤與滑鼠通道都已就緒。");
 
+        switch (command[0])
+        {
+            case "move" when mouseReports is not null:
+                Console.WriteLine($"相對位移：X={command[1]}、Y={command[2]}，分成 {mouseReports.Length} 份小步報告；正 X 向右、正 Y 向下。完成後不送反向返回位移，也不點擊。這不是像素或絕對座標。");
+                break;
+            case "move":
+                Console.WriteLine("四方向小圈測試：右、下、左、上各 40 單位，每段間隔 1 秒，總位移量為 0。若要移離角落並停住，請改用 move 300 300。");
+                break;
+            case "click":
+                Console.WriteLine("左鍵會在游標目前位置點擊，不會移動游標。請先用 move <X> <Y> 對準安全目標；若游標仍完全不動，請按 Ctrl+C 停止，不要把點擊視為已通過。");
+                break;
+            case "wheel":
+                Console.WriteLine($"滾輪測試：{(mouseReports is null ? "-1" : command[1])} 刻度；不會移動游標。請將游標移到可捲動內容內，觀察內容而非游標；正負方向由 iPad 的捲動設定決定。");
+                break;
+        }
         Console.WriteLine("固定輸入測試將在 3 秒後開始。請在 iPad 開啟可丟棄的備忘錄或安全的點擊目標。按 Ctrl+C 可停止。");
         await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
         bool released;
         try
         {
-            switch (command)
+            if (mouseReports is not null)
             {
-                case "text":
-                    (byte Modifier, byte Usage)[] keys = [(2, 0x0E), (0, 0x08), (0, 0x1C), (2, 0x0B), (0, 0x12), (0, 0x13)];
-                    foreach (var key in keys)
-                    {
-                        await peripheral.SendKeyboardAsync(HidReports.Keyboard(key.Modifier, key.Usage), cancellationToken);
+                foreach (byte[] report in mouseReports)
+                {
+                    await peripheral.SendMouseAsync(report, cancellationToken);
+                    await Task.Delay(command[0] == "move" ? 80 : 150, cancellationToken);
+                }
+            }
+            else
+            {
+                switch (command[0])
+                {
+                    case "text":
+                        (byte Modifier, byte Usage)[] keys = [(2, 0x0E), (0, 0x08), (0, 0x1C), (2, 0x0B), (0, 0x12), (0, 0x13)];
+                        foreach (var key in keys)
+                        {
+                            await peripheral.SendKeyboardAsync(HidReports.Keyboard(key.Modifier, key.Usage), cancellationToken);
+                            await Task.Delay(60, cancellationToken);
+                            await peripheral.SendKeyboardAsync(HidReports.Keyboard(), cancellationToken);
+                            await Task.Delay(60, cancellationToken);
+                        }
+                        break;
+                    case "move":
+                        foreach (var (x, y) in new[] { (40, 0), (0, 40), (-40, 0), (0, -40) })
+                        {
+                            Console.WriteLine($"小圈測試位移：X={x}、Y={y}。請觀察此段是否有移動。");
+                            await peripheral.SendMouseAsync(HidReports.Mouse(x, y), cancellationToken);
+                            await Task.Delay(1000, cancellationToken);
+                        }
+                        break;
+                    case "click":
+                        await peripheral.SendMouseAsync(HidReports.Mouse(buttons: 1), cancellationToken);
                         await Task.Delay(60, cancellationToken);
-                        await peripheral.SendKeyboardAsync(HidReports.Keyboard(), cancellationToken);
-                        await Task.Delay(60, cancellationToken);
-                    }
-                    break;
-                case "move":
-                    foreach (var (x, y) in new[] { (40, 0), (0, 40), (-40, 0), (0, -40) })
-                    {
-                        await peripheral.SendMouseAsync(HidReports.Mouse(x, y), cancellationToken);
-                        await Task.Delay(250, cancellationToken);
-                    }
-                    break;
-                case "click":
-                    await peripheral.SendMouseAsync(HidReports.Mouse(buttons: 1), cancellationToken);
-                    await Task.Delay(60, cancellationToken);
-                    break;
-                case "wheel":
-                    await peripheral.SendMouseAsync(HidReports.Mouse(wheel: -1), cancellationToken);
-                    break;
+                        break;
+                    case "wheel":
+                        await peripheral.SendMouseAsync(HidReports.Mouse(wheel: -1), cancellationToken);
+                        break;
+                }
             }
         }
         finally
@@ -223,9 +274,12 @@ internal static class Program
               authorize <編號>  授權指定接收端，例如 authorize 1
               status            查看接收端狀態
               text              測試固定文字 KeyHop
-              move              測試滑鼠四方向移動
-              click             測試滑鼠左鍵點擊
-              wheel             測試滾輪
+              move              四方向小圈，每段間隔 1 秒，總位移量為 0
+              move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下
+                                各軸 -2000 到 2000，不可同時為 0；例如 move 300 300
+              click             在目前游標位置按一下左鍵，不會移動游標
+              wheel [刻度]      捲動游標下方內容，不會移動游標；預設 -1
+                                刻度 -20 到 20，不可為 0；例如 wheel -5
               release           嘗試放開全部按鍵與滑鼠按鈕
               forget            嘗試放開輸入並清除此程序的授權，不移除系統配對
               quit              停止驗證工具
