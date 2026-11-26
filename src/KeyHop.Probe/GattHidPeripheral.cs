@@ -18,6 +18,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private readonly ConcurrentDictionary<string, bool> _suspended = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _ledValues = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _batteryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _advertisingLock = new();
     private readonly AdvertisementLifecycle _hidAdvertising = new();
     private readonly AdvertisementLifecycle _batteryAdvertising = new();
@@ -92,10 +93,12 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _advertisingRequested = true;
+        // IsDiscoverable lets a connected receiver query the service; IsConnectable requests a
+        // separate advertisement, which would compete with HID for the radio.
         _batteryProvider.StartAdvertising(new GattServiceProviderAdvertisingParameters
         {
-            IsConnectable = true,
-            IsDiscoverable = false
+            IsConnectable = false,
+            IsDiscoverable = true
         });
         _provider.StartAdvertising(new GattServiceProviderAdvertisingParameters
         {
@@ -113,7 +116,26 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             lock (_advertisingLock)
             {
                 _faulted = true;
-                throw new ProbeFailure($"廣播未在 10 秒內啟動（鍵鼠 HID：{_hidAdvertising.LastStatus}；電量 Battery：{_batteryAdvertising.LastStatus}）。Windows 未確認兩個服務都已啟動。請先關閉其他 BLE 周邊程式並檢查藍牙診斷；目前尚未確定原因。");
+                throw new ProbeFailure($"鍵鼠（HID）廣播未在 10 秒內啟動（事件狀態：{_hidAdvertising.LastStatus}；系統狀態：{_provider.AdvertisementStatus}；電量 Battery 發佈：{_batteryProvider.AdvertisementStatus}）。請先關閉其他 BLE 周邊程式並檢查藍牙診斷；目前尚未確定原因。");
+            }
+        }
+        // Battery status arrives independently; give it a short grace period before reporting.
+        await Task.WhenAny(_batteryStarted.Task, Task.Delay(TimeSpan.FromSeconds(2), cancellationToken));
+        cancellationToken.ThrowIfCancellationRequested();
+        Console.WriteLine(IsBatteryPublished
+            ? "電量服務（Battery）：已發佈（Started），iPad 連線後可查詢。"
+            : $"警告：電量服務（Battery）尚未確認發佈（系統狀態：{_batteryProvider.AdvertisementStatus}）。鍵鼠驗證可繼續，但請在驗收紀錄註記此狀態。");
+    }
+
+    public bool IsBatteryPublished
+    {
+        get
+        {
+            lock (_advertisingLock)
+            {
+                return !_stopping &&
+                    _batteryAdvertising.Progress == AdvertisementProgress.Started &&
+                    _batteryProvider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started;
             }
         }
     }
@@ -327,11 +349,10 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         {
             lock (_advertisingLock)
             {
+                // Only HID requests the connectable advertisement; Battery publication is reported separately.
                 return !_faulted && !_stopping &&
                     _hidAdvertising.Progress == AdvertisementProgress.Started &&
-                    _batteryAdvertising.Progress == AdvertisementProgress.Started &&
-                    _provider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started &&
-                    _batteryProvider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started;
+                    _provider.AdvertisementStatus == GattServiceProviderAdvertisementStatus.Started;
             }
         }
     }
@@ -342,7 +363,9 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
 
     private void AdvertisementChanged(GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
-        string service = sender == _provider ? "鍵鼠（HID）" : "電量（Battery）";
+        bool isHid = sender == _provider;
+        string service = isHid ? "鍵鼠（HID）" : "電量（Battery）";
+        string operation = isHid ? "廣播" : "發佈";
         string description = args.Status switch
         {
             GattServiceProviderAdvertisementStatus.Created => "已建立",
@@ -353,13 +376,13 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             _ => "未知狀態"
         };
         string result = args.Error == BluetoothError.Success ? "未提供錯誤（Success）" : $"錯誤（{args.Error}）";
-        Console.WriteLine($"服務：{service} | 廣播：{description}（{args.Status}） | 藍牙結果：{result}");
+        Console.WriteLine($"服務：{service} | {operation}：{description}（{args.Status}） | 藍牙結果：{result}");
         string? failure = null;
         lock (_advertisingLock)
         {
             if (_stopping || _faulted)
                 return;
-            var lifecycle = sender == _provider ? _hidAdvertising : _batteryAdvertising;
+            var lifecycle = isHid ? _hidAdvertising : _batteryAdvertising;
             var status = args.Status switch
             {
                 GattServiceProviderAdvertisementStatus.Created => AdvertisementStatus.Created,
@@ -368,7 +391,16 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                 GattServiceProviderAdvertisementStatus.Stopped => AdvertisementStatus.Stopped,
                 _ => AdvertisementStatus.Incomplete
             };
+            var previous = lifecycle.Progress;
             var progress = lifecycle.Observe(status, args.Error != BluetoothError.Success);
+            if (!isHid)
+            {
+                if (progress == AdvertisementProgress.Started)
+                    _batteryStarted.TrySetResult();
+                else if (progress == AdvertisementProgress.Failed && previous != AdvertisementProgress.Failed)
+                    Console.Error.WriteLine($"警告：電量服務（Battery）發佈失效：{description}（{args.Status} / {args.Error}）。鍵鼠廣播不受此狀態阻擋，但請在驗收紀錄註記。");
+                return;
+            }
             if (progress == AdvertisementProgress.Failed)
             {
                 _faulted = true;

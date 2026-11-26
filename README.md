@@ -12,6 +12,8 @@ Native AOT 發佈檔在實體 iPad 驗證文字、滑鼠移動與點擊，才能
 - 原生 Windows GATT HID 服務：6-key rollover 鍵盤、8 個修飾鍵、
   三鍵相對滑鼠、基本滾輪，以及鍵盤 LED 輸出報告。
 - HOGP Battery Service；驗證工具固定回報 100%，**不是電腦的實際電量**。
+  Battery 只發佈供已連線的接收端查詢，不另外要求廣播；發佈未確認時會顯示警告，
+  但不阻擋第一階段鍵鼠驗證。
 - 只讀藍牙能力檢查，以及不廣播的 GATT 建立檢查。
 - 明確啟動後才廣播；由 Windows 與 iPad 的系統介面處理配對。
 - 只有手動授權、已配對、且鍵盤與滑鼠都已訂閱的同一接收端，才能收到測試通知。
@@ -80,6 +82,35 @@ GATT 建立成功不代表通知回呼或 iPad 相容性已經過實際連線測
 `CFCAF9166F9B6CF6B209EF737A763DD5E1A87E5D928B3064B6F6B0002B92A1A6`。
 此雜湊不適用於後續重新發佈的繁體中文版。
 
+### 電量服務發佈修正
+
+2026-11-27 的實機回報重複出現：`鍵鼠 HID：Started；電量 Battery：Created`，
+10 秒後退出。原因是 Battery 服務原本設定為 `IsConnectable = true`、
+`IsDiscoverable = false`，與 Windows 的語意相反：
+
+- [Microsoft BluetoothLE 官方範例](https://github.com/microsoft/Windows-universal-samples/blob/main/Samples/BluetoothLE/cs/Scenario3_ServerForeground.xaml.cs)
+  說明 `IsDiscoverable` 決定遠端能否查詢此服務；`IsConnectable` 則會嘗試另外送出廣播請求。
+  同一範例說明 `Aborted` 可能代表資源競爭。
+- 因此舊設定讓 Battery 與 HID 爭用廣播，且即使發佈成功，iPad 也查不到 Battery 服務。
+- [BleHid](https://github.com/abhishek-raj/windows-ble-hid/blob/bffb6f7b3a582006dfe1ddef049aac60fc61b84a/src/BleHid.Core/BleHidPeripheral.cs)
+  只對 HID 啟動廣播，上游宣稱 iPhone 可接收輸入；iPadOS 在上游仍未測。
+
+修正版改為：
+
+- 只有 HID 要求可連線廣播（`IsConnectable = true`、`IsDiscoverable = true`）。
+- Battery 改為 `IsConnectable = false`、`IsDiscoverable = true`，只發佈供連線後查詢。
+- 啟動門檻只要求 HID 回報 `Started`；HID 的 10 秒逾時、明確錯誤與啟動後中止仍立即失敗。
+- Battery 發佈狀態會在 HID 啟動後最多再等 2 秒顯示，`status` 也會顯示；
+  未確認或失效時只警告，不中止鍵鼠驗證。
+  這項取捨尚未經 iPad 實測，iPad 是否要求 Battery 服務仍是驗收要記錄的項目。
+
+先前實機回報「PC 與 iPad 顯示已連線」，最可能發生在 HID 已啟動、
+程式尚未逾時退出的 10 秒內；那只代表配對／連線，不代表 HID 報告通道已就緒。
+本修正只用非廣播的 `verify-gatt` 與單元測試驗證，實際廣播仍須人工重跑 `serve`。
+驗證結果：建置 0 warnings、20 項單元測試通過、格式檢查通過、Native AOT 發佈成功，
+原生 `verify-gatt` 結束碼 0。本修正發佈檔 4,777,984 bytes，SHA-256：
+`4DA5EE238A8D33F7988D010AA0F901717E2527E113DBDDA1BD5B7057DF42809B`。
+
 ## 開發與發佈
 
 建置環境：
@@ -135,13 +166,17 @@ Windows SDK projection 與 C#/WinRT 也使用明確版本，以驗證 trimming /
 ```
 
 1. 初始出現 `Aborted / Success` 與等待訊息時，讓程式繼續等待，最多 10 秒。
-   確認兩個服務的廣播狀態均為 `Started`，且程式顯示配對指引，才繼續。
-   若明確失敗或逾時退出，停止配對。可先關閉其他 BLE 周邊程式後重試，
+   確認鍵鼠（HID）的廣播狀態為 `Started`，且程式顯示配對指引，才繼續。
+   記錄電量服務（Battery）是否顯示 `已發佈（Started）`；未確認發佈只會警告，不阻擋測試。
+   若 HID 明確失敗或逾時退出，停止配對。可先關閉其他 BLE 周邊程式後重試，
    並提供 HID / Battery 完整狀態序列；不要因這個訊息就移除既有配對或更換驅動。
 2. 在 iPad「設定 > 藍牙」尋找 Windows 電腦名稱，並處理兩端系統配對提示。
    名稱不一定是 KeyHop；只接受預期 iPad 的配對。不要錄製或提交配對 PIN。
 3. 執行 `receivers`。這只列出已訂閱至少一個 HID 報告的裝置，
    **不是所有已配對裝置清單**。記錄是否已配對及兩個報告通道是否都已建立。
+   若 iPad 已在舊版程式期間配對，可能仍沿用舊的 GATT 服務結構；
+   重新連線後仍沒有訂閱者或只有一個通道時，再到兩端系統設定移除配對後重新配對，
+   並記錄是否需要這個步驟。
 4. 對照手上的 iPad，輸入 `authorize 1`（依實際編號）。
    有同名、身分不確定或多個未知裝置時，先在系統設定排除其他裝置，不要猜測。
    裝置名稱只用於人工辨識，通知的選擇使用此次訂閱的裝置識別。

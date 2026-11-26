@@ -109,6 +109,9 @@ internal static class Program
                             _ => "未知狀態"
                         };
                         Console.WriteLine($"接收端狀態：{description}（{state}）");
+                        Console.WriteLine(peripheral.IsBatteryPublished
+                            ? "電量服務（Battery）：已發佈（Started）"
+                            : "電量服務（Battery）：未確認發佈；不阻擋鍵鼠測試，請在驗收紀錄註記。");
                         break;
                     case ["forget"]:
                         await peripheral.ReleaseAsync();
