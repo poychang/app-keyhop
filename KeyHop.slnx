@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KeyHop.Core/KeyHop.Core.csproj" />
+    <Project Path="src/KeyHop.Probe/KeyHop.Probe.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KeyHop.Core.Tests/KeyHop.Core.Tests.csproj" />
+  </Folder>
+</Solution>

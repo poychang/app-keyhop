@@ -1,0 +1,143 @@
+# KeyHop（鍵躍）
+
+以 Windows 內建藍牙提供 BLE 鍵盤與滑鼠，讓另一臺裝置免裝 App 接收輸入。
+
+**目前是執行計畫第 1 階段的驗證工具，不是已完成的鍵鼠橋接產品。**
+依照[產品需求](app-keyhop.md)與[執行計畫](app-keyhop.plan.md)，必須先用
+Native AOT 發佈檔在實體 iPad 驗證文字、滑鼠移動與點擊，才能繼續開發
+實體輸入接管、邊緣切換、系統匣及 Fluent 2 介面。不宣稱 iPad 已受支援。
+
+## 已實作
+
+- 原生 Windows GATT HID 服務：6-key rollover 鍵盤、8 個修飾鍵、
+  三鍵相對滑鼠、基本滾輪，以及鍵盤 LED 輸出報告。
+- HOGP Battery Service；驗證工具固定回報 100%，**不是電腦的實際電量**。
+- 只讀藍牙能力檢查，以及不廣播的 GATT 建立檢查。
+- 明確啟動後才廣播；由 Windows 與 iPad 的系統介面處理配對。
+- 只有手動授權、已配對、且鍵盤與滑鼠都已訂閱的同一接收端，才能收到測試通知。
+  不使用向所有訂閱者傳送通知的 API。
+- 固定文字、移動、點擊與捲動測試；每次測試後嘗試送出全部放開。
+- 失去訂閱、連線或 HID 暫停時撤銷授權；授權只存在於此次程序記憶體。
+
+**驗證工具完全不攔截實體鍵鼠，因此本機操作始終留在 Windows。**
+目前沒有背景常駐、設定儲存、自動配對或自動重連。
+
+## 開發與發佈
+
+建置環境：
+
+- Windows x64；API 最低目標為 Windows 10 2004，但未宣稱所有 Windows 版本已實測。
+- .NET SDK 10.0.400 或符合 [global.json](global.json) 的後續 .NET 10 SDK。
+- Native AOT 需要 Visual Studio 的 **Desktop development with C++** 工具、
+  MSVC x64/x86 編譯工具與 Windows SDK。
+
+```powershell
+dotnet --version
+dotnet build .\KeyHop.slnx -c Release
+dotnet test .\tests\KeyHop.Core.Tests\KeyHop.Core.Tests.csproj -c Release
+dotnet publish .\src\KeyHop.Probe\KeyHop.Probe.csproj -c Release -r win-x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\win-x64
+```
+
+最後一個命令產生 Native AOT 執行檔；只需攜帶
+`artifacts\win-x64\KeyHop.Probe.exe`，不需要在接收端安裝任何軟體。
+尚待在未安裝開發工具的另一臺 Windows 電腦驗證發佈體驗。
+不要額外設定 `PublishSingleFile`：Native AOT 本身已產生原生執行檔。
+專案不複製原生 PDB 到發佈目錄；偵錯符號並非執行必要檔案。
+
+SDK 10.0.400 預設選用的 AOT 編譯器 10.0.11 被 NuGet 稽核指出有已知弱點。
+因此 [Probe 專案](src/KeyHop.Probe/KeyHop.Probe.csproj)明確選用
+.NET 執行階段與 AOT 編譯器 10.0.15；沒有停用套件稽核或壓制警告。
+Windows SDK projection 與 C#/WinRT 也使用明確版本，以驗證 trimming / AOT 相容性。
+
+## 安全的本機檢查
+
+```powershell
+.\artifacts\win-x64\KeyHop.Probe.exe --help
+.\artifacts\win-x64\KeyHop.Probe.exe check
+.\artifacts\win-x64\KeyHop.Probe.exe verify-gatt
+```
+
+- 無參數或 `--help`：只顯示說明，不存取藍牙。
+- `check`：檢查唯一藍牙介面、LE、周邊角色及 Radio 狀態。
+- `verify-gatt`：額外建立 HID 與 Battery GATT 服務及特徵，但**不廣播**、不配對、不傳送輸入。
+- 錯誤、無法使用或逾時回傳非零結束碼；不自行打開藍牙、不更換驅動。
+
+`IsPeripheralRoleSupported` 不足以證明硬體是內建藍牙。本階段要求操作者確認
+沒有外接藍牙轉接器，並只接受 Windows 列出一個介面的環境。
+這不是第 2 階段「可靠判定內建硬體」功能的完成宣告。
+廣播是否受原則阻擋，要以實際啟動結果判斷；能力檢查成功不代表可配對。
+
+## 實體 iPad 驗證
+
+請先確認使用自己的測試裝置、Windows 內建藍牙，以及可安全點擊的 iPad 畫面。
+此流程會讓電腦可被附近裝置發現，不應在無人監看時執行。
+
+```powershell
+.\artifacts\win-x64\KeyHop.Probe.exe serve --confirm-built-in
+```
+
+1. 確認兩個服務的廣播狀態均為 `Started`，沒有錯誤。否則停止，不繼續配對。
+2. 在 iPad「設定 > 藍牙」尋找 Windows 電腦名稱，並處理兩端系統配對提示。
+   名稱不一定是 KeyHop；只接受預期 iPad 的配對。不要錄製或提交配對 PIN。
+3. 執行 `receivers`。這只列出已訂閱至少一個 HID 報告的裝置，
+   **不是所有已配對裝置清單**。記錄是否已配對及兩個報告通道是否都已建立。
+4. 對照手上的 iPad，輸入 `authorize 1`（依實際編號）。
+   有同名、身分不確定或多個未知裝置時，先在系統設定排除其他裝置，不要猜測。
+   裝置名稱只用於人工辨識，通知的選擇使用此次訂閱的裝置識別。
+5. `status` 必須為 `Ready`。只配對、只連線或只有一個通道都不算通過。
+6. 在 iPad 開啟可丟棄的空白備忘錄，使用英文／US 實體鍵盤配置：
+   - `text`：三秒後輸入固定的 `KeyHop`，不按 Enter。
+   - `move`：三秒後依序向右、下、左、上傳送相對位移。
+     這不是遠端位置同步，也不保證游標回到原座標。
+   - `click`：三秒後傳送一次左鍵按下與放開，先將游標置於安全目標。
+   - `wheel`：三秒後傳送一次滾輪，先切換到可捲動畫面。
+7. 記錄 iPad 是否原本就顯示滑鼠指標。若需開啟
+   「輔助使用 > 觸控 > AssistiveTouch」，分別記錄變更前後的結果，
+   不把 iPhone 的上游經驗直接當作 iPad 必要設定。
+8. `release` 嘗試釋放全部按鍵與滑鼠按鈕；`forget` 先嘗試釋放，再清除本次授權。
+   `forget` 不移除 Windows 的系統配對；移除配對請用兩端的系統設定。
+9. `quit`、Ctrl+C 或標準輸入結束會關閉服務。
+   斷線、逾時或裝置暫停可能讓放開報告無法送達，工具會明確提示，
+   不能因等待遠端而影響本機操作。
+
+每次通知成功只代表 Windows API 回報成功，**不證明 iPad 已接收或採取動作**。
+需要人工確認實際文字、游標移動及點擊三者。
+重啟後若未重連，可先從 iPad 重新連線；仍無法使用時，在兩端移除舊配對再重新配對。
+這是排查指引，不是已驗證的 iPad 重連保證。
+
+### 第 1 階段通過紀錄
+
+本機記錄可命名為 `hardware-results.local.txt`（已被 Git 忽略）。
+分享結果時只保留非識別性資訊：
+
+| 項目 | 必填結果 |
+| --- | --- |
+| 發佈檔 | Git commit、檔案 SHA-256、是否顯示 `Native AOT: True` |
+| 控制端 | Windows 版本、電腦型號、內建藍牙型號與驅動版本；不填序號或位址 |
+| 接收端 | iPad 型號、iPadOS 版本；不填個人裝置名稱或識別碼 |
+| 純軟體條件 | 無外接轉接器、未更換驅動、接收端未安裝配套 App |
+| 配對與通道 | 配對結果、鍵盤與滑鼠訂閱、手動授權後的狀態 |
+| 文字 | 實際收到的固定測試字串、配置、修飾鍵及是否有卡鍵 |
+| 指標 | 設定變更前／後的指標可見性、四方向移動 |
+| 點擊與捲動 | 點擊結果、按鈕放開、滾輪結果 |
+| 停止與復原 | Ctrl+C、斷線、重新連線；本機始終可操作，不自動重新授權 |
+| 結論 | 通過／失敗／未測；失敗時的非識別性錯誤 |
+
+**未完成上述實機結果前，第 1 階段仍未通過，第 2–6 階段暫停。**
+若 iPad 不相容或 Native AOT 無法運作，依原計畫重新決定產品取捨，
+不自行改用外接轉接器、其他必要接收端或不同發佈方式。
+
+## 技術邊界
+
+- 只支援 HID Report Protocol；未宣告 Boot Protocol，沒有未實作的 Protocol Mode。
+- HID report ID 放在 Report Reference（0x2908），不是通知 payload 的第一個位元組。
+- Windows 自動管理 CCCD。報告特徵與控制點要求加密；授權與雙通道就緒另行檢查。
+- 不發布 Windows 保留的 DIS、GAP、GATT 或 Scan Parameters Service。
+  Windows 是否提供符合 iPad 需求的 DIS，仍包含在實機相容性驗證內。
+- 不記錄實際按鍵、滑鼠活動、藍牙位址、配對密碼或持久裝置識別。
+  `receivers` 會在主控台顯示裝置名稱供人工選擇；請勿把含個人名稱的終端逐字紀錄提交到 Git。
+- 建置與單元測試不啟動廣播、不執行配對，也不傳送任何輸入。
+
+實作依據為 [Microsoft GATT Server API](https://learn.microsoft.com/windows/apps/develop/devices-sensors/gatt-server)
+及 [Bluetooth HOGP 規格](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/HOGP_v1.0/out/en/index-en.html)；
+參考專案與上游相容性紀錄見產品需求。此處的程式為獨立實作。

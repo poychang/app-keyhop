@@ -42,3 +42,14 @@
 - Commit coherent, verified milestones: contributor guidance, minimal protocol/probe implementation, and validation/documentation.
 - Stage explicit paths; keep build artifacts, private device data, and local test evidence containing identifiers out of Git.
 - Include a concise explanation of verification and any unpassed hardware gates in handoff notes.
+
+## Repository layout and validation
+
+- `src/KeyHop.Core`: platform-independent HID reports and receiver-readiness rules.
+- `src/KeyHop.Probe`: opt-in Windows GATT feasibility probe, not the final input bridge.
+- `tests/KeyHop.Core.Tests`: deterministic, hardware-free xUnit tests.
+- Build: `dotnet build .\KeyHop.slnx -c Release`.
+- Test: `dotnet test .\tests\KeyHop.Core.Tests\KeyHop.Core.Tests.csproj -c Release`.
+- Publish: `dotnet publish .\src\KeyHop.Probe\KeyHop.Probe.csproj -c Release -r win-x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\win-x64`.
+- Follow [README](README.md) for native checks and the physical iPad acceptance procedure. Never run `serve --confirm-built-in` as part of unattended validation.
+- Keep the explicitly patched AOT compiler/runtime aligned when updating dependencies; do not disable NuGet auditing to accommodate an older SDK's vulnerable bundled compiler.
