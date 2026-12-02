@@ -14,6 +14,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private readonly bool _verifyOnly;
     private readonly object _switchGate = new();
     private readonly InputCaptureState _capture = new();
+    private readonly EdgeSwitchTracker _edgeSwitch = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,6 +34,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private long _ignoredHorizontalWheel;
     private int _generation;
     private int _pendingGeneration;
+    private int _selectedEdge = (int)InputEdge.Left;
     private int _localOperations;
     private int _disposed;
     private bool _threadStarted;
@@ -43,6 +45,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private bool _surfaceShown;
     private NativeInput.Point _savedCursor;
     private NativeInput.Point _anchor;
+    private InputEdge? _pendingEntryEdge;
 
     private WindowsInputBridge(GattHidPeripheral? peripheral, bool verifyOnly)
     {
@@ -53,12 +56,23 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 
     public bool IsRemote => Volatile.Read(ref _relay)?.IsActive == true;
     public bool IsAvailable => !_stopping && !_hookFailed;
+    public InputEdge SelectedEdge => (InputEdge)Volatile.Read(ref _selectedEdge);
+
+    public void SetEdge(InputEdge edge)
+    {
+        if (edge is not (InputEdge.Left or InputEdge.Top or InputEdge.Right or InputEdge.Bottom))
+            throw new ArgumentOutOfRangeException(nameof(edge));
+        if (IsRemote)
+            throw new ProbeFailure("請先返回 Windows，再變更切換邊緣。");
+        Interlocked.Exchange(ref _selectedEdge, (int)edge);
+        _edgeSwitch.ResetLocalPush();
+    }
 
     public static async Task<WindowsInputBridge> StartAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken)
     {
         var bridge = new WindowsInputBridge(peripheral, verifyOnly: false);
         await bridge.StartCoreAsync(cancellationToken);
-        Console.WriteLine("實體輸入橋接已啟用，但目的地仍是 Windows。Ctrl+Alt+F9 切換，Ctrl+Alt+F10 強制返回；切換前請放開全部按鍵與按鈕。");
+        Console.WriteLine("第 4 階段邊緣切換已啟用。預設由左側持續推出；Ctrl+Alt+F9 可手動切換，Ctrl+Alt+F10 強制返回。");
         return bridge;
     }
 
@@ -256,7 +270,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private unsafe void RunMessageLoop()
     {
         nint keyboard = 0, mouse = 0, previousDpi = 0, module = 0;
-        bool registered = false, firstHotkey = false, secondHotkey = false, sessionNotifications = false, timer = false, ownsMutex = false;
+        bool registered = false, firstHotkey = false, secondHotkey = false, rawInputRegistered = false;
+        bool sessionNotifications = false, timer = false, ownsMutex = false;
         using var mutex = new Mutex(false, @"Local\KeyHop.InputBridge");
         try
         {
@@ -270,6 +285,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                     throw new ProbeFailure("只能在目前使用者的一般互動桌面啟動輸入橋接。");
             }
             if (sizeof(NativeInput.KeyboardData) != 24 || sizeof(NativeInput.MouseData) != 32 ||
+                sizeof(NativeInput.RawInputDevice) != 16 || sizeof(NativeInput.RawInputHeader) != 24 ||
+                sizeof(NativeInput.RawMouse) != 24 || sizeof(NativeInput.RawInput) != 48 ||
                 sizeof(NativeInput.Message) != 48 || sizeof(NativeInput.WindowClass) != 80)
                 throw new ProbeFailure("Win32 輸入結構大小不符；此發佈僅支援 Windows x64。");
             previousDpi = NativeInput.SetThreadDpiAwarenessContext(-4);
@@ -308,6 +325,16 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             {
                 if (!PhysicalKeysReleased())
                     throw new ProbeFailure("啟動橋接前請先放開全部按鍵與滑鼠按鈕，再重新執行指令。");
+                var rawMouse = new NativeInput.RawInputDevice
+                {
+                    UsagePage = 1,
+                    Usage = 2,
+                    Flags = 0x0100,
+                    Target = _window
+                };
+                if (NativeInput.RegisterRawInputDevices(&rawMouse, 1, (uint)sizeof(NativeInput.RawInputDevice)) == 0)
+                    throw NativeInput.Error("註冊滑鼠原始輸入");
+                rawInputRegistered = true;
                 if (NativeInput.RegisterHotKey(_window, 1, 0x4003, 0x78) == 0)
                     throw NativeInput.Error("註冊 Ctrl+Alt+F9，快捷鍵可能已被占用");
                 firstHotkey = true;
@@ -354,6 +381,12 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             ReturnLocal(InputStopReason.Stopped);
             CheckCleanup(mouse == 0 || NativeInput.Unhook(mouse) != 0, "卸載滑鼠 Hook");
             CheckCleanup(keyboard == 0 || NativeInput.Unhook(keyboard) != 0, "卸載鍵盤 Hook");
+            if (rawInputRegistered)
+            {
+                var rawMouse = new NativeInput.RawInputDevice { UsagePage = 1, Usage = 2, Flags = 1 };
+                CheckCleanup(NativeInput.RegisterRawInputDevices(&rawMouse, 1,
+                    (uint)sizeof(NativeInput.RawInputDevice)) != 0, "移除滑鼠原始輸入");
+            }
             try { RestoreCursor(); }
             catch (Exception exception) { RecordFailure(exception); }
             CheckCleanup(!timer || NativeInput.KillTimer(_window, 1) != 0, "停止輸入心跳");
@@ -488,7 +521,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             }
             if (NativeInput.GetPhysicalCursorPos(out _savedCursor) == 0)
                 throw NativeInput.Error("讀取本機游標");
-            _anchor = new() { X = NativeInput.GetSystemMetrics(0) / 2, Y = NativeInput.GetSystemMetrics(1) / 2 };
+            int width = NativeInput.GetSystemMetrics(0);
+            int height = NativeInput.GetSystemMetrics(1);
+            _anchor = new() { X = width / 2, Y = height / 2 };
             _movingCursor = true;
             try
             {
@@ -498,6 +533,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             }
             finally { _movingCursor = false; }
             ShowSurface();
+            InputEdge entryEdge = _pendingEntryEdge ?? SelectedEdge;
+            _pendingEntryEdge = null;
             lock (_switchGate)
             {
                 if (!IsAvailable || _localOperations != 0 || _pendingGeneration != Volatile.Read(ref _generation))
@@ -505,6 +542,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                     Post(RestoreLocal);
                     return;
                 }
+                _edgeSwitch.EnterRemote(entryEdge, width, height, _savedCursor.X, _savedCursor.Y);
                 var activeTarget = target;
                 Volatile.Write(ref _target, activeTarget);
                 Interlocked.Exchange(ref _ignoredHorizontalWheel, 0);
@@ -623,8 +661,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             case EntryReady: CompleteEntry(); return 0;
             case RestoreLocal:
                 _capture.CancelEntry();
+                _edgeSwitch.Reset();
+                _pendingEntryEdge = null;
                 RestoreLocalPresentation();
                 return 0;
+            case 0x00FF:
+                HandleRawInput(lParam);
+                return NativeInput.DefWindowProc(window, message, wParam, lParam);
             case 0x0113:
                 if (!IsRemote)
                     RestoreLocalPresentation();
@@ -671,8 +714,53 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         if (Volatile.Read(ref _localOperations) != 0)
             _capture.CancelEntry();
         if (_capture.TakeEntryRequest())
+        {
+            _pendingEntryEdge = SelectedEdge;
             Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
+        }
         return route.Suppress;
+    }
+
+    private unsafe void HandleRawInput(nint rawInputHandle)
+    {
+        if (_verifyOnly || _stopping || !IsAvailable || _peripheral is null)
+            return;
+        if (IsRemote || Volatile.Read(ref _localOperations) != 0 ||
+            NativeInput.GetSystemMetrics(80) != 1 || !_capture.AllReleased)
+        {
+            _edgeSwitch.ResetLocalPush();
+            return;
+        }
+
+        NativeInput.RawInput rawInput = default;
+        uint size = (uint)sizeof(NativeInput.RawInput);
+        uint bytesRead = NativeInput.GetRawInputData(rawInputHandle, 0x10000003, &rawInput,
+            ref size, (uint)sizeof(NativeInput.RawInputHeader));
+        if (bytesRead == uint.MaxValue)
+            throw NativeInput.Error("讀取滑鼠原始輸入");
+        if (bytesRead < sizeof(NativeInput.RawInputHeader))
+            throw new ProbeFailure("滑鼠原始輸入大小或類型不符。");
+        if (rawInput.Header.Type != 0)
+            return;
+        if (bytesRead < sizeof(NativeInput.RawInput) || rawInput.Header.Size < sizeof(NativeInput.RawInput))
+            throw new ProbeFailure("滑鼠原始輸入大小或類型不符。");
+        if ((rawInput.Mouse.Flags & 1) != 0)
+        {
+            _edgeSwitch.ResetLocalPush();
+            return;
+        }
+        if (NativeInput.GetPhysicalCursorPos(out var cursor) == 0)
+            throw NativeInput.Error("讀取邊緣切換游標");
+        int width = NativeInput.GetSystemMetrics(0);
+        int height = NativeInput.GetSystemMetrics(1);
+        InputEdge edge = SelectedEdge;
+        if (!_edgeSwitch.ObserveLocal(rawInput.Mouse.LastX, rawInput.Mouse.LastY,
+                cursor.X, cursor.Y, width, height, edge))
+            return;
+        if (!_capture.RequestEntry(remote: false) || !_capture.TakeEntryRequest())
+            return;
+        _pendingEntryEdge = edge;
+        Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
     }
 
     private bool HandleMouse(NativeInput.MouseData data, uint message)
@@ -713,6 +801,11 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 // The event position and a later cursor query are not an atomic snapshot.
                 int x = data.Position.X - _anchor.X;
                 int y = data.Position.Y - _anchor.Y;
+                if (_edgeSwitch.ObserveRemote(x, y))
+                {
+                    ReturnLocal(InputStopReason.Returned);
+                    return true;
+                }
                 if (x != 0 || y != 0)
                     relay.TryMouse(x, y, 0, _capture.RemoteButtons);
                 return true;

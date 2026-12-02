@@ -33,6 +33,50 @@ internal static unsafe partial class NativeInput
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct RawInputDevice
+    {
+        public ushort UsagePage;
+        public ushort Usage;
+        public uint Flags;
+        public nint Target;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RawInputHeader
+    {
+        public uint Type;
+        public uint Size;
+        public nint Device;
+        public nint WParam;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct RawMouseButtons
+    {
+        [FieldOffset(0)] public uint Value;
+        [FieldOffset(0)] public ushort Flags;
+        [FieldOffset(2)] public ushort Data;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RawMouse
+    {
+        public ushort Flags;
+        public RawMouseButtons Buttons;
+        public uint RawButtons;
+        public int LastX;
+        public int LastY;
+        public uint ExtraInformation;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct RawInput
+    {
+        [FieldOffset(0)] public RawInputHeader Header;
+        [FieldOffset(24)] public RawMouse Mouse;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct Message
     {
         public nint Window;
@@ -124,6 +168,12 @@ internal static unsafe partial class NativeInput
 
     [LibraryImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
     internal static partial nint SetHook(int kind, nint callback, nint module, uint thread);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial int RegisterRawInputDevices(RawInputDevice* devices, uint count, uint size);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial uint GetRawInputData(nint rawInput, uint command, void* data, ref uint size, uint headerSize);
 
     [LibraryImport("user32.dll", EntryPoint = "UnhookWindowsHookEx", SetLastError = true)]
     internal static partial int Unhook(nint hook);

@@ -27,9 +27,9 @@ internal static class Program
             return 2;
         }
 
-        Console.WriteLine($"KeyHop 第三階段：鍵鼠接管與安全交還 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
+        Console.WriteLine($"KeyHop 第四階段：邊緣切換與安全交還 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
         Console.WriteLine(bridgeMode
-            ? "輸入目的地：Windows。橋接模式已明確啟用；仍須授權接收端並按切換快捷鍵，才會轉送實體輸入。"
+            ? "輸入目的地：Windows。橋接模式已明確啟用；仍須授權接收端並由邊緣推出或按 Ctrl+Alt+F9，才會轉送實體輸入。"
             : "輸入目的地：Windows。此模式不會攔截實體鍵盤或滑鼠輸入。");
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, eventArgs) =>
@@ -145,6 +145,33 @@ internal static class Program
         Console.WriteLine("目前使用者沒有已記住的接收端。Windows 系統配對保持不變。");
     }
 
+    private static string DescribeEdge(InputEdge edge) => edge switch
+    {
+        InputEdge.Left => "左側",
+        InputEdge.Top => "上側",
+        InputEdge.Right => "右側",
+        InputEdge.Bottom => "下側",
+        _ => throw new ArgumentOutOfRangeException(nameof(edge))
+    };
+
+    private static bool TryParseEdge(string value, out InputEdge edge)
+    {
+        if (value.Equals("left", StringComparison.OrdinalIgnoreCase))
+            edge = InputEdge.Left;
+        else if (value.Equals("top", StringComparison.OrdinalIgnoreCase))
+            edge = InputEdge.Top;
+        else if (value.Equals("right", StringComparison.OrdinalIgnoreCase))
+            edge = InputEdge.Right;
+        else if (value.Equals("bottom", StringComparison.OrdinalIgnoreCase))
+            edge = InputEdge.Bottom;
+        else
+        {
+            edge = default;
+            return false;
+        }
+        return true;
+    }
+
     private static async Task CommandLoopAsync(GattHidPeripheral peripheral, RememberedReceiver store,
         WindowsInputBridge? bridge, CancellationToken cancellationToken)
     {
@@ -162,7 +189,7 @@ internal static class Program
             try
             {
                 bool requiresLocal = command is ["authorize", ..] or ["forget"] or ["release"] or
-                    ["text"] or ["click"] or ["move", ..] or ["wheel", ..] or ["local"];
+                    ["text"] or ["click"] or ["move", ..] or ["wheel", ..] or ["local"] or ["edge", ..];
                 using var inputOperation = bridge is not null && requiresLocal ? await bridge.PauseAsync() : null;
                 switch (command)
                 {
@@ -191,7 +218,9 @@ internal static class Program
                         byte[]? remembered = LoadRemembered(store);
                         Console.WriteLine($"本次授權：{(peripheral.HasAuthorization ? "有" : "無")} | 已記住接收端：{(remembered is null ? "無" : "有")} | 實體輸入目的地：{(bridge?.IsRemote == true ? "已授權接收端" : "Windows")}");
                         if (bridge is not null)
-                            Console.WriteLine(bridge.IsAvailable ? "橋接快捷鍵：Ctrl+Alt+F9 切換，Ctrl+Alt+F10 強制返回。" : "實體橋接已停用；請 quit 後重新啟動。");
+                            Console.WriteLine(bridge.IsAvailable
+                                ? $"邊緣切換：{DescribeEdge(bridge.SelectedEdge)}；Ctrl+Alt+F9 手動切換，Ctrl+Alt+F10 強制返回。"
+                                : "實體橋接已停用；請 quit 後重新啟動。");
                         Console.WriteLine(peripheral.IsBatteryPublished
                             ? "電量服務（Battery）：已發佈（Started）"
                             : "電量服務（Battery）：未確認發佈；不阻擋鍵鼠測試，請在驗收紀錄註記。");
@@ -219,9 +248,18 @@ internal static class Program
                     case ["local"]:
                         Console.WriteLine("實體輸入目的地：Windows。");
                         break;
+                    case ["edge"] when bridge is not null:
+                        Console.WriteLine($"目前切換邊緣：{DescribeEdge(bridge.SelectedEdge)}。");
+                        break;
+                    case ["edge", var side] when bridge is not null && TryParseEdge(side, out var edge):
+                        bridge.SetEdge(edge);
+                        Console.WriteLine($"切換邊緣已設為：{DescribeEdge(edge)}。");
+                        break;
+                    case ["edge", ..]:
+                        throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge <left|top|right|bottom> 設定切換邊緣。設定只套用於目前橋接程序。");
                     default:
                         bridge?.ReturnLocal();
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [left|top|right|bottom]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -347,7 +385,7 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            KeyHop（鍵躍）－第三階段：鍵鼠接管與安全交還
+            KeyHop（鍵躍）－第四階段：邊緣切換與安全交還
 
               KeyHop.Probe.exe check
                   只讀取藍牙能力、硬體識別線索與廣播原則；不廣播、不變更設定。
@@ -361,8 +399,8 @@ internal static class Program
                   只啟動 HID 廣播及固定輸入測試，不攔截實體輸入。
               KeyHop.Probe.exe bridge --confirm-built-in --enable-input
                   明確啟用實體鍵鼠橋接；須使用內建藍牙、單一螢幕及互動主控台。
-                  授權後 Ctrl+Alt+F9 切換，Ctrl+Alt+F10 強制返回 Windows。
-                  切換前放開全部按鍵與按鈕，等候輸入目的地提示後再操作。
+                  預設由左側持續推出切換、從 iPad 右側持續推回；Ctrl+Alt+F10 強制返回。
+                  Ctrl+Alt+F9 保留為手動切換；互動指令 edge 可選擇四個切換邊緣。
               KeyHop.Probe.exe forget
                   移除目前使用者記住的接收端；不開啟藍牙、不解除系統配對。
 
@@ -385,6 +423,8 @@ internal static class Program
               remember          記住已授權且就緒的接收端，但不自動授權
               status            查看接收端狀態
               local             立即返回 Windows，然後等待遠端放開報告結束
+              edge              查看目前切換邊緣（bridge）
+              edge <方向>       設定 left、top、right 或 bottom（bridge，本次執行有效）
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下

@@ -98,6 +98,15 @@ public sealed class InputCaptureState
 
     public int WheelSteps(short delta) => _hid.WheelSteps(delta);
 
+    public bool RequestEntry(bool remote)
+    {
+        ObserveDestination(remote);
+        if (remote || !AllReleased)
+            return false;
+        _entryPending = true;
+        return true;
+    }
+
     public bool TakeEntryRequest()
     {
         if (!_entryPending || !AllReleased)

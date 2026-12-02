@@ -88,6 +88,24 @@ public sealed class InputCaptureStateTests
     }
 
     [Fact]
+    public void EdgeEntryRequestRequiresLocalDestinationAndReleasedInputs()
+    {
+        var state = new InputCaptureState();
+        state.Button(1, true, false);
+
+        Assert.False(state.RequestEntry(remote: false));
+        Assert.False(state.TakeEntryRequest());
+
+        state.Button(1, false, false);
+        Assert.False(state.RequestEntry(remote: true));
+        Assert.False(state.TakeEntryRequest());
+
+        Assert.True(state.RequestEntry(remote: false));
+        Assert.True(state.TakeEntryRequest());
+        Assert.False(state.TakeEntryRequest());
+    }
+
+    [Fact]
     public void UnsupportedKeyAndSecureAttentionRequestLocalReturn()
     {
         var state = new InputCaptureState();
