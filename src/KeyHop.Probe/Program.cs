@@ -14,14 +14,23 @@ internal static class Program
             PrintHelp();
             return 0;
         }
-        if (args is not (["check"] or ["paired"] or ["verify-gatt"] or ["forget"] or ["serve", "--confirm-built-in"]))
+        if (args is not (["check"] or ["paired"] or ["verify-gatt"] or ["verify-input"] or ["forget"] or
+            ["serve", "--confirm-built-in"] or ["bridge", "--confirm-built-in", "--enable-input"]))
         {
-            Console.Error.WriteLine("錯誤：參數無效。請用 --help 查看說明；啟動廣播須使用：serve --confirm-built-in");
+            Console.Error.WriteLine("錯誤：參數無效。廣播測試須用 serve --confirm-built-in；實體橋接須用 bridge --confirm-built-in --enable-input。");
+            return 2;
+        }
+        bool bridgeMode = args[0] == "bridge";
+        if (bridgeMode && (Console.IsInputRedirected || Console.IsOutputRedirected))
+        {
+            Console.Error.WriteLine("錯誤：實體橋接必須在可互動的主控台執行，不接受重新導向輸入或輸出。");
             return 2;
         }
 
-        Console.WriteLine($"KeyHop 第二階段：啟動檢查與配對引導 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
-        Console.WriteLine("輸入目的地：Windows。本工具不會攔截實體鍵盤或滑鼠輸入。");
+        Console.WriteLine($"KeyHop 第三階段：鍵鼠接管與安全交還 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
+        Console.WriteLine(bridgeMode
+            ? "輸入目的地：Windows。橋接模式已明確啟用；仍須授權接收端並按切換快捷鍵，才會轉送實體輸入。"
+            : "輸入目的地：Windows。此模式不會攔截實體鍵盤或滑鼠輸入。");
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, eventArgs) =>
         {
@@ -31,6 +40,11 @@ internal static class Program
         Console.CancelKeyPress += onCancel;
         try
         {
+            if (args is ["verify-input"])
+            {
+                await WindowsInputBridge.VerifyAsync(cancellation.Token);
+                return 0;
+            }
             if (args is ["forget"])
             {
                 ClearRemembered(UserStore());
@@ -68,7 +82,9 @@ internal static class Program
             Console.WriteLine(remembered ? "已有記住的接收端；僅可手動授權該接收端，或用 forget 移除記錄。" : "尚未記住接收端。授權後可選擇 remember。");
             PrintCommands();
             Console.WriteLine("完成配對後再執行 receivers；只授權手上正在測試的 iPad。");
-            await CommandLoopAsync(peripheral, store, cancellation.Token);
+            await using WindowsInputBridge? bridge = bridgeMode
+                ? await WindowsInputBridge.StartAsync(peripheral, cancellation.Token) : null;
+            await CommandLoopAsync(peripheral, store, bridge, cancellation.Token);
             return 0;
         }
         catch (ProbeFailure exception)
@@ -85,7 +101,7 @@ internal static class Program
         }
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
-            ProbeErrors.WritePlatformFailure("Windows 藍牙操作", exception);
+            ProbeErrors.WritePlatformFailure("Windows 操作", exception);
             return 1;
         }
         finally
@@ -121,7 +137,8 @@ internal static class Program
         Console.WriteLine("目前使用者沒有已記住的接收端。Windows 系統配對保持不變。");
     }
 
-    private static async Task CommandLoopAsync(GattHidPeripheral peripheral, RememberedReceiver store, CancellationToken cancellationToken)
+    private static async Task CommandLoopAsync(GattHidPeripheral peripheral, RememberedReceiver store,
+        WindowsInputBridge? bridge, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -129,10 +146,16 @@ internal static class Program
             // Console.ReadLine can block synchronously; cancellation must still stop advertising.
             string? line = await Task.Run(Console.ReadLine, CancellationToken.None).WaitAsync(cancellationToken);
             if (line is null || line.Trim() == "quit")
+            {
+                bridge?.ReturnLocal(InputStopReason.Stopped);
                 return;
+            }
             string[] command = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             try
             {
+                bool requiresLocal = command is ["authorize", ..] or ["forget"] or ["release"] or
+                    ["text"] or ["click"] or ["move", ..] or ["wheel", ..] or ["local"];
+                using var inputOperation = bridge is not null && requiresLocal ? await bridge.PauseAsync() : null;
                 switch (command)
                 {
                     case ["receivers"]:
@@ -158,7 +181,9 @@ internal static class Program
                         };
                         Console.WriteLine($"接收端狀態：{description}（{state}）");
                         byte[]? remembered = LoadRemembered(store);
-                        Console.WriteLine($"本次授權：{(peripheral.HasAuthorization ? "有" : "無")} | 已記住接收端：{(remembered is null ? "無" : "有")} | 實體輸入目的地：Windows");
+                        Console.WriteLine($"本次授權：{(peripheral.HasAuthorization ? "有" : "無")} | 已記住接收端：{(remembered is null ? "無" : "有")} | 實體輸入目的地：{(bridge?.IsRemote == true ? "已授權接收端" : "Windows")}");
+                        if (bridge is not null)
+                            Console.WriteLine(bridge.IsAvailable ? "橋接快捷鍵：Ctrl+Alt+F9 切換，Ctrl+Alt+F10 強制返回。" : "實體橋接已停用；請 quit 後重新啟動。");
                         Console.WriteLine(peripheral.IsBatteryPublished
                             ? "電量服務（Battery）：已發佈（Started）"
                             : "電量服務（Battery）：未確認發佈；不阻擋鍵鼠測試，請在驗收紀錄註記。");
@@ -183,22 +208,29 @@ internal static class Program
                     case ["text"] or ["click"] or ["move", ..] or ["wheel", ..]:
                         await RunSyntheticInputAsync(peripheral, command, cancellationToken);
                         break;
+                    case ["local"]:
+                        Console.WriteLine("實體輸入目的地：Windows。");
+                        break;
                     default:
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        bridge?.ReturnLocal();
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
             catch (ProbeFailure exception)
             {
+                bridge?.ReturnLocal();
                 Console.Error.WriteLine($"錯誤：{exception.Message}");
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                bridge?.ReturnLocal();
                 peripheral.Forget();
                 Console.Error.WriteLine("錯誤：藍牙操作逾時。請先重新確認接收端狀態，再進行授權。");
             }
             catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
             {
+                bridge?.ReturnLocal();
                 peripheral.Forget();
                 ProbeErrors.WritePlatformFailure("接收端操作", exception);
             }
@@ -307,20 +339,28 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            KeyHop（鍵躍）－第二階段：啟動檢查與配對引導
+            KeyHop（鍵躍）－第三階段：鍵鼠接管與安全交還
 
               KeyHop.Probe.exe check
                   只讀取藍牙能力、硬體識別線索與廣播原則；不廣播、不變更設定。
               KeyHop.Probe.exe verify-gatt
                   檢查藍牙能力並建立 HID GATT 服務結構，不啟動廣播。
+              KeyHop.Probe.exe verify-input
+                  驗證 Win32 結構與隱藏視窗訊息迴圈；不安裝 Hook、不廣播。
               KeyHop.Probe.exe paired
                   只列出 Windows 已配對的 BLE 裝置與連線狀態，不廣播或配對。
               KeyHop.Probe.exe serve --confirm-built-in
-                  確認電腦只使用內建藍牙後，明確同意啟動 HID 廣播。
+                  只啟動 HID 廣播及固定輸入測試，不攔截實體輸入。
+              KeyHop.Probe.exe bridge --confirm-built-in --enable-input
+                  明確啟用實體鍵鼠橋接；須使用內建藍牙、單一螢幕及互動主控台。
+                  授權後 Ctrl+Alt+F9 切換，Ctrl+Alt+F10 強制返回 Windows。
+                  切換前放開全部按鍵與按鈕，等候輸入目的地提示後再操作。
               KeyHop.Probe.exe forget
                   移除目前使用者記住的接收端；不開啟藍牙、不解除系統配對。
 
-            記住裝置不等於授權。每次連線仍須人工授權；本工具不攔截實體輸入。
+            記住裝置不等於授權。每次連線仍須人工授權，不自動接管實體輸入。
+            bridge 以外的模式不安裝輸入 Hook。系統保留操作與安全桌面不承諾轉送。
+            實體鍵盤先以英文／US 配置驗收；輸入法與快捷鍵由 iPad 處理，不傳送 Windows 組字結果。
             文字測試會輸入固定字串 KeyHop（美式鍵盤配置），不會按 Enter。
             請使用實體 iPad，以及可丟棄的備忘錄或安全的點擊目標。
             僅針對已驗收的本機組合；不代表所有 iPad／iPadOS 均已驗證。
@@ -331,11 +371,12 @@ internal static class Program
     private static void PrintCommands()
     {
         Console.WriteLine("""
-            互動指令（啟動 serve 後使用）：
+            互動指令（啟動 serve 或 bridge 後使用）：
               receivers         列出已配對 BLE 裝置及 HID 訂閱者，分別顯示連線、通道與授權
               authorize <編號>  授權指定接收端，例如 authorize 1
               remember          記住已授權且就緒的接收端，但不自動授權
               status            查看接收端狀態
+              local             立即返回 Windows，然後等待遠端放開報告結束
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下

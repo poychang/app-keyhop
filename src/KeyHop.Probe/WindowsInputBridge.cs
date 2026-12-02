@@ -1,0 +1,652 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using KeyHop.Core;
+
+namespace KeyHop.Probe;
+
+internal sealed class WindowsInputBridge : IAsyncDisposable
+{
+    private const string WindowClassName = "KeyHop.InputBridge";
+    private const uint BeginEntry = 0x8001, EntryReady = 0x8002, RestoreLocal = 0x8003, Close = 0x0010;
+    private static WindowsInputBridge? _current;
+    private readonly GattHidPeripheral? _peripheral;
+    private readonly bool _verifyOnly;
+    private readonly object _switchGate = new();
+    private readonly InputCaptureState _capture = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Thread _thread;
+    private Task _monitor = Task.CompletedTask;
+    private Task _entry = Task.CompletedTask;
+    private Task _observing = Task.CompletedTask;
+    private CancellationTokenRegistration _cancellation;
+    private InputRelay? _relay;
+    private GattHidPeripheral.InputTarget? _target;
+    private GattHidPeripheral.InputTarget? _pendingTarget;
+    private Exception? _failure;
+    private nint _window;
+    private long _heartbeat;
+    private int _generation;
+    private int _pendingGeneration;
+    private int _localOperations;
+    private int _disposed;
+    private bool _threadStarted;
+    private volatile bool _stopping;
+    private volatile bool _hookFailed;
+    private bool _movingCursor;
+    private bool _cursorParked;
+    private NativeInput.Point _savedCursor;
+    private NativeInput.Point _anchor;
+
+    private WindowsInputBridge(GattHidPeripheral? peripheral, bool verifyOnly)
+    {
+        _peripheral = peripheral;
+        _verifyOnly = verifyOnly;
+        _thread = new Thread(RunMessageLoop) { IsBackground = true, Name = "KeyHop input hooks" };
+    }
+
+    public bool IsRemote => Volatile.Read(ref _relay)?.IsActive == true;
+    public bool IsAvailable => !_stopping && !_hookFailed;
+
+    public static async Task<WindowsInputBridge> StartAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken)
+    {
+        var bridge = new WindowsInputBridge(peripheral, verifyOnly: false);
+        await bridge.StartCoreAsync(cancellationToken);
+        Console.WriteLine("實體輸入橋接已啟用，但目的地仍是 Windows。Ctrl+Alt+F9 切換，Ctrl+Alt+F10 強制返回；切換前請放開全部按鍵與按鈕。");
+        return bridge;
+    }
+
+    public static async Task VerifyAsync(CancellationToken cancellationToken)
+    {
+        await using var bridge = new WindowsInputBridge(null, verifyOnly: true);
+        await bridge.StartCoreAsync(cancellationToken);
+        await bridge._finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        Console.WriteLine("Win32 隱藏視窗與訊息迴圈驗證成功。未安裝 Hook、註冊快捷鍵、移動游標或啟動藍牙。");
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    {
+        if (Interlocked.CompareExchange(ref _current, this, null) is not null)
+            throw new ProbeFailure("此程序已有輸入橋接。");
+        if (_peripheral is not null)
+            _peripheral.InputUnavailable += ReceiverUnavailable;
+        _cancellation = cancellationToken.Register(Stop);
+        try
+        {
+            _thread.Start();
+            _threadStarted = true;
+            await _started.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        }
+        catch
+        {
+            try { await DisposeAsync(); }
+            catch (ProbeFailure cleanup) { Console.Error.WriteLine($"警告：{cleanup.Message}"); }
+            throw;
+        }
+    }
+
+    public void ReturnLocal(InputStopReason reason = InputStopReason.ForceReturn)
+    {
+        lock (_switchGate)
+        {
+            Interlocked.Increment(ref _generation);
+            Volatile.Read(ref _relay)?.Stop(reason);
+        }
+        Post(RestoreLocal);
+    }
+
+    private void ReceiverUnavailable() => ReturnLocal(InputStopReason.ReceiverUnavailable);
+
+    public async Task EnsureLocalAsync()
+    {
+        ReturnLocal();
+        try
+        {
+            await Task.WhenAll(_entry, _observing).WaitAsync(TimeSpan.FromSeconds(4));
+        }
+        catch (TimeoutException)
+        {
+            throw new ProbeFailure("Windows 輸入已恢復，但上一批遠端報告尚未結束。請 quit 後重新啟動；暫不允許更換接收端或傳送其他報告。");
+        }
+    }
+
+    public async Task<IDisposable> PauseAsync()
+    {
+        lock (_switchGate)
+            _localOperations++;
+        try
+        {
+            await EnsureLocalAsync();
+            return new LocalOperation(this);
+        }
+        catch
+        {
+            FinishLocalOperation();
+            throw;
+        }
+    }
+
+    private void FinishLocalOperation()
+    {
+        lock (_switchGate)
+        {
+            _localOperations--;
+            Interlocked.Increment(ref _generation);
+        }
+        Post(RestoreLocal);
+    }
+
+    private void Stop()
+    {
+        _stopping = true;
+        ReturnLocal(InputStopReason.Stopped);
+        Post(Close);
+    }
+
+    private bool Post(uint message, nuint wParam = 0)
+    {
+        nint window = Volatile.Read(ref _window);
+        if (window == 0)
+            return false;
+        if (NativeInput.PostMessage(window, message, wParam, 0) != 0)
+            return true;
+        _hookFailed = true;
+        Interlocked.CompareExchange(ref _failure, NativeInput.Error("喚醒輸入訊息迴圈"), null);
+        Volatile.Read(ref _relay)?.Stop(InputStopReason.HookFailure);
+        return false;
+    }
+
+    private unsafe void RunMessageLoop()
+    {
+        nint keyboard = 0, mouse = 0, previousDpi = 0, module = 0;
+        bool registered = false, firstHotkey = false, secondHotkey = false, sessionNotifications = false, timer = false, ownsMutex = false;
+        using var mutex = new Mutex(false, @"Local\KeyHop.InputBridge");
+        try
+        {
+            if (!_verifyOnly)
+            {
+                try { ownsMutex = mutex.WaitOne(0); }
+                catch (AbandonedMutexException) { ownsMutex = true; }
+                if (!ownsMutex)
+                    throw new ProbeFailure("已有另一個 KeyHop 輸入橋接程序。請先在該程序輸入 quit。");
+                if (!NativeInput.IsDefaultInputDesktop())
+                    throw new ProbeFailure("只能在目前使用者的一般互動桌面啟動輸入橋接。");
+            }
+            if (sizeof(NativeInput.KeyboardData) != 24 || sizeof(NativeInput.MouseData) != 32 ||
+                sizeof(NativeInput.Message) != 48 || sizeof(NativeInput.WindowClass) != 80)
+                throw new ProbeFailure("Win32 輸入結構大小不符；此發佈僅支援 Windows x64。");
+            previousDpi = NativeInput.SetThreadDpiAwarenessContext(-4);
+            if (previousDpi == 0)
+                throw NativeInput.Error("設定輸入執行緒 DPI");
+            module = NativeInput.GetModuleHandle(null);
+            fixed (char* name = WindowClassName)
+            {
+                var windowClass = new NativeInput.WindowClass
+                {
+                    Size = (uint)sizeof(NativeInput.WindowClass),
+                    Procedure = (nint)(delegate* unmanaged[Stdcall]<nint, uint, nuint, nint, nint>)&WindowProcedure,
+                    Instance = module,
+                    ClassName = name
+                };
+                if (NativeInput.RegisterClass(windowClass) == 0)
+                    throw NativeInput.Error("註冊輸入視窗類別");
+            }
+            registered = true;
+            _window = NativeInput.CreateWindow(0, WindowClassName, "", 0x80000000,
+                0, 0, 0, 0, 0, 0, module, 0);
+            if (_window == 0)
+                throw NativeInput.Error("建立輸入訊息視窗");
+
+            if (!_verifyOnly && !_stopping)
+            {
+                if (!PhysicalKeysReleased())
+                    throw new ProbeFailure("啟動橋接前請先放開全部按鍵與滑鼠按鈕，再重新執行指令。");
+                if (NativeInput.RegisterHotKey(_window, 1, 0x4003, 0x78) == 0)
+                    throw NativeInput.Error("註冊 Ctrl+Alt+F9，快捷鍵可能已被占用");
+                firstHotkey = true;
+                if (NativeInput.RegisterHotKey(_window, 2, 0x4003, 0x79) == 0)
+                    throw NativeInput.Error("註冊 Ctrl+Alt+F10，快捷鍵可能已被占用");
+                secondHotkey = true;
+                if (NativeInput.WTSRegisterSessionNotification(_window, 0) == 0)
+                    throw NativeInput.Error("註冊鎖定與工作階段通知");
+                sessionNotifications = true;
+                keyboard = NativeInput.SetHook(13,
+                    (nint)(delegate* unmanaged[Stdcall]<int, nuint, nint, nint>)&KeyboardHook, module, 0);
+                if (keyboard == 0)
+                    throw NativeInput.Error("安裝鍵盤 Hook");
+                mouse = NativeInput.SetHook(14,
+                    (nint)(delegate* unmanaged[Stdcall]<int, nuint, nint, nint>)&MouseHook, module, 0);
+                if (mouse == 0)
+                    throw NativeInput.Error("安裝滑鼠 Hook");
+                if (NativeInput.SetTimer(_window, 1, 100, 0) == 0)
+                    throw NativeInput.Error("建立輸入執行緒心跳");
+                timer = true;
+                Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
+                _monitor = Task.Run(MonitorAsync);
+            }
+            _started.TrySetResult();
+            if (_verifyOnly || _stopping)
+                Post(Close);
+            int result;
+            while ((result = NativeInput.GetMessage(out var message, 0, 0, 0)) > 0)
+            {
+                NativeInput.TranslateMessage(message);
+                NativeInput.DispatchMessage(message);
+            }
+            if (result < 0)
+                throw NativeInput.Error("讀取輸入訊息");
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(exception);
+            _started.TrySetException(exception);
+        }
+        finally
+        {
+            _stopping = true;
+            ReturnLocal(InputStopReason.Stopped);
+            CheckCleanup(mouse == 0 || NativeInput.Unhook(mouse) != 0, "卸載滑鼠 Hook");
+            CheckCleanup(keyboard == 0 || NativeInput.Unhook(keyboard) != 0, "卸載鍵盤 Hook");
+            try { RestoreCursor(); }
+            catch (Exception exception) { RecordFailure(exception); }
+            CheckCleanup(!timer || NativeInput.KillTimer(_window, 1) != 0, "停止輸入心跳");
+            CheckCleanup(!sessionNotifications || NativeInput.WTSUnRegisterSessionNotification(_window) != 0, "移除工作階段通知");
+            CheckCleanup(!secondHotkey || NativeInput.UnregisterHotKey(_window, 2) != 0, "移除強制返回快捷鍵");
+            CheckCleanup(!firstHotkey || NativeInput.UnregisterHotKey(_window, 1) != 0, "移除切換快捷鍵");
+            CheckCleanup(_window == 0 || NativeInput.DestroyWindow(_window) != 0, "移除輸入視窗");
+            Volatile.Write(ref _window, 0);
+            CheckCleanup(!registered || NativeInput.UnregisterClass(WindowClassName, module) != 0, "移除輸入視窗類別");
+            CheckCleanup(previousDpi == 0 || NativeInput.SetThreadDpiAwarenessContext(previousDpi) != 0, "還原執行緒 DPI");
+            if (ownsMutex)
+                mutex.ReleaseMutex();
+            Interlocked.CompareExchange(ref _current, null, this);
+            _finished.TrySetResult();
+        }
+    }
+
+    private void CheckCleanup(bool success, string operation)
+    {
+        if (!success)
+            RecordFailure(NativeInput.Error(operation));
+    }
+
+    private void RecordFailure(Exception exception)
+    {
+        _hookFailed = true;
+        bool first = Interlocked.CompareExchange(ref _failure, exception, null) is null;
+        ReturnLocal(InputStopReason.HookFailure);
+        if (first)
+            _ = Task.Run(() => Console.Error.WriteLine($"錯誤：輸入橋接已停用（HRESULT 0x{exception.HResult:X8}）。Windows 輸入已放行，請 quit 後重新啟動。"));
+    }
+
+    private async Task MonitorAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+            while (await timer.WaitForNextTickAsync(_lifetime.Token))
+            {
+                if (_stopping)
+                    return;
+                if (Environment.TickCount64 - Interlocked.Read(ref _heartbeat) > 500)
+                {
+                    RecordFailure(new TimeoutException("Input message loop stalled."));
+                    return;
+                }
+                if (!NativeInput.IsDefaultInputDesktop())
+                    ReturnLocal(InputStopReason.DesktopChanged);
+                if (IsRemote && Volatile.Read(ref _target) is { } target && !target.IsReady)
+                    _peripheral?.Forget();
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { RecordFailure(exception); }
+    }
+
+    private void StartEntry(int requestedGeneration)
+    {
+        if (!IsAvailable || Volatile.Read(ref _localOperations) != 0 || _peripheral is null || !_entry.IsCompleted || _pendingTarget is not null ||
+            requestedGeneration != Volatile.Read(ref _generation))
+            return;
+        if (!_observing.IsCompleted)
+        {
+            _ = Task.Run(() => Console.Error.WriteLine("請稍候：上一批遠端輸入與放開報告仍在結束中，輸入留在 Windows。"));
+            return;
+        }
+        lock (_switchGate)
+        {
+            if (!IsAvailable || _localOperations != 0 || requestedGeneration != Volatile.Read(ref _generation))
+                return;
+            int generation = Interlocked.Increment(ref _generation);
+            _entry = Task.Run(() => PrepareEntryAsync(generation));
+        }
+    }
+
+    private async Task PrepareEntryAsync(int generation)
+    {
+        GattHidPeripheral.InputTarget? target = null;
+        try
+        {
+            if (_peripheral is null)
+                return;
+            target = await _peripheral.OpenInputTargetAsync(_lifetime.Token);
+            if (!await target.ReleaseAsync(_lifetime.Token) || !target.IsReady)
+                throw new ProbeFailure("接管前的放開報告或通道檢查失敗，輸入留在 Windows。");
+            if (_stopping || generation != Volatile.Read(ref _generation))
+                return;
+            _pendingGeneration = generation;
+            Volatile.Write(ref _pendingTarget, target);
+            target = null;
+            if (!Post(EntryReady))
+                Interlocked.Exchange(ref _pendingTarget, null)?.Dispose();
+        }
+        catch (ProbeFailure exception)
+        {
+            Console.Error.WriteLine($"無法切換：{exception.Message}");
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"無法切換：接收端檢查失敗（HRESULT 0x{exception.HResult:X8}）。輸入留在 Windows。");
+        }
+        finally
+        {
+            target?.Dispose();
+        }
+    }
+
+    private void CompleteEntry()
+    {
+        var target = Interlocked.Exchange(ref _pendingTarget, null);
+        if (target is null)
+            return;
+        try
+        {
+            if (!IsAvailable || _localOperations != 0 || _pendingGeneration != Volatile.Read(ref _generation))
+                return;
+            if (!_capture.PrepareEntry() || !PhysicalKeysReleased())
+            {
+                _ = Task.Run(() => Console.Error.WriteLine("未切換：請放開全部按鍵與滑鼠按鈕，再按 Ctrl+Alt+F9。"));
+                return;
+            }
+            if (!NativeInput.IsDefaultInputDesktop() || NativeInput.GetSystemMetrics(80) != 1)
+            {
+                _ = Task.Run(() => Console.Error.WriteLine("未切換：本階段僅支援一般互動桌面及單一螢幕。"));
+                return;
+            }
+            if (NativeInput.GetCursorPos(out _savedCursor) == 0)
+                throw NativeInput.Error("讀取本機游標");
+            _anchor = new() { X = NativeInput.GetSystemMetrics(0) / 2, Y = NativeInput.GetSystemMetrics(1) / 2 };
+            _movingCursor = true;
+            try
+            {
+                if (NativeInput.SetCursorPos(_anchor.X, _anchor.Y) == 0)
+                    throw NativeInput.Error("停放本機游標");
+                _cursorParked = true;
+            }
+            finally { _movingCursor = false; }
+            lock (_switchGate)
+            {
+                if (!IsAvailable || _localOperations != 0 || _pendingGeneration != Volatile.Read(ref _generation))
+                {
+                    Post(RestoreLocal);
+                    return;
+                }
+                var activeTarget = target;
+                Volatile.Write(ref _target, activeTarget);
+                var relay = new InputRelay(activeTarget, ReceiverState.Ready, _ => Post(RestoreLocal));
+                Volatile.Write(ref _relay, relay);
+                _observing = Task.Run(() => ObserveRelayAsync(relay, activeTarget));
+                target = null;
+            }
+        }
+        finally
+        {
+            target?.Dispose();
+        }
+    }
+
+    private async Task ObserveRelayAsync(InputRelay relay, GattHidPeripheral.InputTarget target)
+    {
+        try
+        {
+            if (relay.IsActive)
+                Console.WriteLine($"實體輸入目的地：{target.Name}。Ctrl+Alt+F10 可立即返回 Windows。");
+            InputStopReason stopped = await relay.Stopped;
+            string reason = stopped switch
+            {
+                InputStopReason.Returned or InputStopReason.ForceReturn => "手動返回",
+                InputStopReason.ReceiverUnavailable => "接收端失去就緒狀態",
+                InputStopReason.TransportTimeout => "傳送逾時",
+                InputStopReason.Backpressure => "輸入積壓",
+                InputStopReason.UnsupportedInput => "遇到未支援的輸入",
+                InputStopReason.DesktopChanged => "桌面或工作階段改變",
+                InputStopReason.HookFailure => "輸入 Hook 失效",
+                InputStopReason.Stopped => "橋接停止",
+                _ => "報告傳送失敗"
+            };
+            Console.WriteLine($"實體輸入目的地：Windows（{reason}）。不會自動切回接收端。");
+            await relay.Completion;
+            if (!relay.Released)
+                Console.Error.WriteLine("警告：遠端放開報告未確認送達。請檢查 iPad 是否有卡鍵或按鈕仍按住。");
+            if (relay.Failure is { } failure)
+                Console.Error.WriteLine($"輸入傳送診斷：HRESULT 0x{failure.HResult:X8}；未記錄輸入內容。");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _target, null, target);
+            target.Dispose();
+        }
+    }
+
+    private static bool PhysicalKeysReleased()
+    {
+        for (int key = 1; key < 256; key++)
+        {
+            if ((NativeInput.GetAsyncKeyState(key) & 0x8000) != 0)
+                return false;
+        }
+        return true;
+    }
+
+    private void RestoreCursor()
+    {
+        if (!_cursorParked || IsRemote || !NativeInput.IsDefaultInputDesktop())
+            return;
+        _movingCursor = true;
+        try
+        {
+            if (NativeInput.SetCursorPos(_savedCursor.X, _savedCursor.Y) == 0)
+                throw NativeInput.Error("還原本機游標");
+            _cursorParked = false;
+        }
+        finally { _movingCursor = false; }
+    }
+
+    private nint HandleWindow(nint window, uint message, nuint wParam, nint lParam)
+    {
+        switch (message)
+        {
+            case BeginEntry: StartEntry(unchecked((int)wParam)); return 0;
+            case EntryReady: CompleteEntry(); return 0;
+            case RestoreLocal:
+                _capture.CancelEntry();
+                RestoreCursor();
+                return 0;
+            case 0x0113:
+                Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
+                if (!IsRemote)
+                    RestoreCursor();
+                return 0;
+            case 0x0312:
+                // A registered hotkey arriving here bypassed our keyboard hook; do not capture again.
+                RecordFailure(new InvalidOperationException("Keyboard hook did not handle the shortcut."));
+                return 0;
+            case 0x02B1 when wParam is 2 or 4 or 6 or 7:
+            case 0x0218 when wParam == 4:
+            case 0x0011:
+            case 0x0016:
+                ReturnLocal(InputStopReason.DesktopChanged);
+                return 1;
+            case Close:
+                _stopping = true;
+                ReturnLocal(InputStopReason.Stopped);
+                NativeInput.PostQuitMessage(0);
+                return 0;
+        }
+        return NativeInput.DefWindowProc(window, message, wParam, lParam);
+    }
+
+    private bool HandleKeyboard(NativeInput.KeyboardData data, uint message)
+    {
+        if ((data.Flags & 0x10) != 0 || message is not (0x0100 or 0x0101 or 0x0104 or 0x0105))
+            return false;
+        var relay = Volatile.Read(ref _relay);
+        var route = _capture.Key((int)data.VirtualKey, (int)data.ScanCode, (data.Flags & 1) != 0,
+            message is 0x0100 or 0x0104, relay?.IsActive == true);
+        if (route.Action != InputControlAction.None)
+            ReturnLocal(route.Action switch
+            {
+                InputControlAction.Return => InputStopReason.Returned,
+                InputControlAction.ForceReturn => InputStopReason.ForceReturn,
+                InputControlAction.SecureAttention => InputStopReason.DesktopChanged,
+                _ => InputStopReason.UnsupportedInput
+            });
+        if (route.Report is { } report)
+            relay?.TryKeyboard(report);
+        if (Volatile.Read(ref _localOperations) != 0)
+            _capture.CancelEntry();
+        if (_capture.TakeEntryRequest())
+            Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
+        return route.Suppress;
+    }
+
+    private bool HandleMouse(NativeInput.MouseData data, uint message)
+    {
+        if (_movingCursor || (data.Flags & 1) != 0)
+            return false;
+        var relay = Volatile.Read(ref _relay);
+        bool remote = relay?.IsActive == true;
+        (byte button, bool down) = message switch
+        {
+            0x0201 => ((byte)1, true),
+            0x0202 => ((byte)1, false),
+            0x0204 => ((byte)2, true),
+            0x0205 => ((byte)2, false),
+            0x0207 => ((byte)4, true),
+            0x0208 => ((byte)4, false),
+            0x020B => ((byte)((data.Data >> 16) == 1 ? 8 : 16), true),
+            0x020C => ((byte)((data.Data >> 16) == 1 ? 8 : 16), false),
+            _ => ((byte)0, false)
+        };
+        if (button != 0)
+        {
+            var route = _capture.Button(button, down, remote);
+            if (remote && button > 4)
+                ReturnLocal(InputStopReason.UnsupportedInput);
+            if (route.SendReport)
+                relay?.TryMouse(0, 0, 0, route.Buttons);
+            if (Volatile.Read(ref _localOperations) != 0)
+                _capture.CancelEntry();
+            if (_capture.TakeEntryRequest())
+                Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
+            return route.Suppress;
+        }
+        if (!remote || relay is null)
+            return false;
+        switch (message)
+        {
+            case 0x0200:
+                if (NativeInput.GetCursorPos(out var cursor) == 0)
+                    throw NativeInput.Error("檢查本機游標");
+                if (cursor.X != _anchor.X || cursor.Y != _anchor.Y)
+                {
+                    ReturnLocal(InputStopReason.HookFailure);
+                    return false;
+                }
+                relay.TryMouse(data.Position.X - _anchor.X, data.Position.Y - _anchor.Y, 0, _capture.RemoteButtons);
+                return true;
+            case 0x020A:
+                int steps = _capture.WheelSteps(unchecked((short)(data.Data >> 16)));
+                if (steps != 0)
+                    relay.TryMouse(0, 0, steps, _capture.RemoteButtons);
+                return true;
+            default:
+                ReturnLocal(InputStopReason.UnsupportedInput);
+                return false;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static nint WindowProcedure(nint window, uint message, nuint wParam, nint lParam)
+    {
+        var bridge = Volatile.Read(ref _current);
+        try { return bridge?.HandleWindow(window, message, wParam, lParam) ?? NativeInput.DefWindowProc(window, message, wParam, lParam); }
+        catch (Exception exception)
+        {
+            bridge?.RecordFailure(exception);
+            return NativeInput.DefWindowProc(window, message, wParam, lParam);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe nint KeyboardHook(int code, nuint wParam, nint lParam)
+    {
+        var bridge = Volatile.Read(ref _current);
+        try
+        {
+            if (code == 0 && bridge is { IsAvailable: true } && bridge.HandleKeyboard(*(NativeInput.KeyboardData*)lParam, (uint)wParam))
+                return 1;
+        }
+        catch (Exception exception) { bridge?.RecordFailure(exception); }
+        return NativeInput.CallNextHookEx(0, code, wParam, lParam);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe nint MouseHook(int code, nuint wParam, nint lParam)
+    {
+        var bridge = Volatile.Read(ref _current);
+        try
+        {
+            if (code == 0 && bridge is { IsAvailable: true } && bridge.HandleMouse(*(NativeInput.MouseData*)lParam, (uint)wParam))
+                return 1;
+        }
+        catch (Exception exception) { bridge?.RecordFailure(exception); }
+        return NativeInput.CallNextHookEx(0, code, wParam, lParam);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        Stop();
+        if (_peripheral is not null)
+            _peripheral.InputUnavailable -= ReceiverUnavailable;
+        _cancellation.Dispose();
+        await _lifetime.CancelAsync();
+        if (!_threadStarted)
+            _finished.TrySetResult();
+        try
+        {
+            await Task.WhenAll(_finished.Task, _monitor, _entry, _observing).WaitAsync(TimeSpan.FromSeconds(4));
+        }
+        catch (TimeoutException)
+        {
+            throw new ProbeFailure("Windows 輸入已放行，但輸入橋接未在期限內完整關閉。請結束此程序並檢查 iPad 的按鍵狀態。");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _pendingTarget, null)?.Dispose();
+        }
+        _lifetime.Dispose();
+        if (_failure is not null)
+            throw new ProbeFailure($"輸入橋接發生錯誤（HRESULT 0x{_failure.HResult:X8}）；輸入留在 Windows。");
+    }
+
+    private sealed class LocalOperation(WindowsInputBridge owner) : IDisposable
+    {
+        private WindowsInputBridge? _owner = owner;
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.FinishLocalOperation();
+    }
+}

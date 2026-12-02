@@ -1,0 +1,84 @@
+using Xunit;
+
+namespace KeyHop.Core.Tests;
+
+public sealed class InputCaptureStateTests
+{
+    [Fact]
+    public void EntryWaitsForShortcutAndLocalMouseButtonReleases()
+    {
+        var state = new InputCaptureState();
+        Assert.False(state.Button(1, true, false).Suppress);
+        Assert.False(state.Key(0xA2, 0x1D, false, true, false).Suppress);
+        Assert.False(state.Key(0xA4, 0x38, false, true, false).Suppress);
+        Assert.True(state.Key(0x78, 0x43, false, true, false).Suppress);
+        Assert.False(state.TakeEntryRequest());
+        Assert.True(state.Key(0x78, 0x43, false, false, false).Suppress);
+        Assert.False(state.Key(0xA2, 0x1D, false, false, false).Suppress);
+        Assert.False(state.Key(0xA4, 0x38, false, false, false).Suppress);
+        Assert.False(state.TakeEntryRequest());
+        Assert.False(state.Button(1, false, false).Suppress);
+        Assert.True(state.TakeEntryRequest());
+        Assert.False(state.TakeEntryRequest());
+        Assert.True(state.PrepareEntry());
+    }
+
+    [Fact]
+    public void ForceReturnDoesNotReplayRemoteHeldKeysOrButtonUpsLocally()
+    {
+        var state = new InputCaptureState();
+        state.Key(0x41, 0x1E, false, true, true);
+        state.Button(1, true, true);
+        state.Key(0xA2, 0x1D, false, true, true);
+        state.Key(0xA4, 0x38, false, true, true);
+        Assert.Equal(InputControlAction.ForceReturn, state.Key(0x79, 0x44, false, true, true).Action);
+
+        Assert.True(state.Key(0x41, 0x1E, false, true, false).Suppress);
+        Assert.True(state.Key(0x41, 0x1E, false, false, false).Suppress);
+        Assert.True(state.Button(1, false, false).Suppress);
+        Assert.True(state.Key(0xA2, 0x1D, false, false, false).Suppress);
+        Assert.True(state.Key(0xA4, 0x38, false, false, false).Suppress);
+        Assert.True(state.Key(0x79, 0x44, false, false, false).Suppress);
+        Assert.False(state.Key(0x41, 0x1E, false, true, false).Suppress);
+        Assert.False(state.TakeEntryRequest());
+    }
+
+    [Fact]
+    public void ReconnectionDoesNotReenterAndNewLocalKeysAreNotSuppressed()
+    {
+        var state = new InputCaptureState();
+        state.Key(0x41, 0x1E, false, true, true);
+        Assert.False(state.Key(0x42, 0x30, false, true, false).Suppress);
+        Assert.True(state.Key(0x41, 0x1E, false, false, false).Suppress);
+        Assert.False(state.TakeEntryRequest());
+        Assert.False(state.PrepareEntry());
+    }
+
+    [Fact]
+    public void ShortcutRepeatDoesNotToggleTwiceAndForceReturnCancelsPendingEntry()
+    {
+        var state = new InputCaptureState();
+        state.Key(0xA2, 0x1D, false, true, false);
+        state.Key(0xA4, 0x38, false, true, false);
+        state.Key(0x78, 0x43, false, true, false);
+        Assert.Equal(InputControlAction.None, state.Key(0x78, 0x43, false, true, false).Action);
+        Assert.Equal(InputControlAction.ForceReturn, state.Key(0x79, 0x44, false, true, false).Action);
+        state.Key(0x78, 0x43, false, false, false);
+        state.Key(0x79, 0x44, false, false, false);
+        state.Key(0xA2, 0x1D, false, false, false);
+        state.Key(0xA4, 0x38, false, false, false);
+        Assert.False(state.TakeEntryRequest());
+    }
+
+    [Fact]
+    public void UnsupportedKeyAndSecureAttentionRequestLocalReturn()
+    {
+        var state = new InputCaptureState();
+        Assert.Equal(InputControlAction.Unsupported, state.Key(0xAF, 0, false, true, true).Action);
+        state.Key(0xA2, 0x1D, false, true, true);
+        state.Key(0xA4, 0x38, false, true, true);
+        var secureAttention = state.Key(0x2E, 0x53, true, true, true);
+        Assert.Equal(InputControlAction.SecureAttention, secureAttention.Action);
+        Assert.False(secureAttention.Suppress);
+    }
+}

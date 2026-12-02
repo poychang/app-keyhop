@@ -248,6 +248,35 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     }
 
     public bool HasAuthorization => Volatile.Read(ref _authorizedId) is not null;
+    public event Action? InputUnavailable;
+
+    public async Task<InputTarget> OpenInputTargetAsync(CancellationToken cancellationToken)
+    {
+        string? id = Volatile.Read(ref _authorizedId);
+        if (id is null || await GetStateAsync(cancellationToken) != ReceiverState.Ready)
+            throw new ProbeFailure("接管前須重新核對接收端授權、配對及鍵鼠通道。");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
+        if (device is null)
+            throw new ProbeFailure("接管前已無法取得接收端資訊。");
+        InputTarget? target = null;
+        try
+        {
+            target = new InputTarget(this, device, id);
+            if (!target.IsReady)
+                throw new ProbeFailure("接管前接收端狀態已改變，輸入留在 Windows。");
+            return target;
+        }
+        catch
+        {
+            if (target is not null)
+                target.Dispose();
+            else
+                device.Dispose();
+            throw;
+        }
+    }
 
     public async Task<ReceiverState> GetStateAsync(CancellationToken cancellationToken)
     {
@@ -287,15 +316,28 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         string? id = Volatile.Read(ref _authorizedId);
         if (id is null)
             throw new ProbeFailure("傳送通知前，接收端授權已被撤銷。");
-        var client = FindClient(characteristic, id);
-        if (client is null || report.Length > client.MaxNotificationSize)
+        await NotifyTargetAsync(characteristic, report, id, cancellationToken, requireAuthorization: true);
+    }
+
+    private async Task NotifyTargetAsync(GattLocalCharacteristic characteristic, byte[] report, string id,
+        CancellationToken cancellationToken, bool requireAuthorization, GattSubscribedClient? pinnedClient = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var client = pinnedClient ?? FindClient(characteristic, id);
+        if (client is null || client.Session.DeviceId.Id != id || client.Session.SessionStatus != GattSessionStatus.Active ||
+            report.Length > client.MaxNotificationSize)
             throw new ProbeFailure("已授權的報告通道無法使用，或其可接受的通知大小不足。");
-        if (id != Volatile.Read(ref _authorizedId) || !IsAdvertising || _suspended.GetValueOrDefault(id))
+        if (_suspended.GetValueOrDefault(id) ||
+            requireAuthorization && (id != Volatile.Read(ref _authorizedId) || !IsAdvertising))
             throw new ProbeFailure("傳送通知前，接收端的就緒狀態已改變。未傳送新的報告。");
-        if (characteristic == _keyboard)
-            Volatile.Write(ref _keyboardValue, report);
-        else
-            Volatile.Write(ref _mouseValue, report);
+        if (id == Volatile.Read(ref _authorizedId))
+        {
+            if (characteristic == _keyboard)
+                Volatile.Write(ref _keyboardValue, report);
+            else
+                // Reads must preserve held buttons without replaying relative motion.
+                Volatile.Write(ref _mouseValue, HidReports.Mouse(buttons: report[0]));
+        }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         // Never use the overload that notifies all subscribers.
@@ -343,6 +385,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
 
     public void Forget()
     {
+        InputUnavailable?.Invoke();
         Interlocked.Exchange(ref _authorizedId, null);
         var session = Interlocked.Exchange(ref _authorizedSession, null);
         if (session is not null)
@@ -356,6 +399,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     {
         if (_stopping)
             return;
+        InputUnavailable?.Invoke();
         bool released = true;
         bool stopped = true;
         try
@@ -426,6 +470,8 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private void AdvertisementChanged(GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
         bool isHid = sender == _provider;
+        if (isHid && (args.Status != GattServiceProviderAdvertisementStatus.Started || args.Error != BluetoothError.Success))
+            InputUnavailable?.Invoke();
         string service = isHid ? "鍵鼠（HID）" : "電量（Battery）";
         string operation = isHid ? "廣播" : "發佈";
         string description = args.Status switch
@@ -517,6 +563,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
             _faulted = true;
+            Forget();
             ProbeErrors.WritePlatformFailure("更新訂閱", exception);
         }
     }
@@ -547,6 +594,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
             _faulted = true;
+            Forget();
             ProbeErrors.WritePlatformFailure("GATT 讀取", exception);
         }
         finally
@@ -598,6 +646,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {
             _faulted = true;
+            Forget();
             ProbeErrors.WritePlatformFailure("GATT 寫入", exception);
         }
         finally
@@ -655,4 +704,107 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private static string DisplayName(string name) =>
         string.IsNullOrWhiteSpace(name) ? "（未命名的接收端）" :
         new string(name.Where(character => !char.IsControl(character)).Take(80).ToArray());
+
+    internal sealed class InputTarget : IInputTransport, IDisposable
+    {
+        private readonly GattHidPeripheral _owner;
+        private readonly BluetoothLEDevice _device;
+        private readonly string _id;
+        private readonly GattSubscribedClient _keyboardClient;
+        private readonly GattSubscribedClient _mouseClient;
+        private readonly object _gate = new();
+        private bool _disposed;
+
+        internal InputTarget(GattHidPeripheral owner, BluetoothLEDevice device, string id)
+        {
+            _owner = owner;
+            _device = device;
+            _id = id;
+            _keyboardClient = FindClient(owner._keyboard, id) ?? throw new ProbeFailure("接管前鍵盤訂閱已消失。");
+            _mouseClient = FindClient(owner._mouse, id) ?? throw new ProbeFailure("接管前滑鼠訂閱已消失。");
+            Name = DisplayName(device.Name);
+            _device.ConnectionStatusChanged += ConnectionChanged;
+        }
+
+        public string Name { get; }
+
+        public bool IsReady
+        {
+            get
+            {
+                lock (_gate)
+                    return !_disposed && _id == Volatile.Read(ref _owner._authorizedId) && _owner.IsAdvertising &&
+                        !_owner._suspended.GetValueOrDefault(_id) && _device.DeviceInformation.Pairing.IsPaired &&
+                        _device.ConnectionStatus == BluetoothConnectionStatus.Connected &&
+                        _keyboardClient.Session.SessionStatus == GattSessionStatus.Active &&
+                        _mouseClient.Session.SessionStatus == GattSessionStatus.Active &&
+                        FindClient(_owner._keyboard, _id) is not null && FindClient(_owner._mouse, _id) is not null;
+            }
+        }
+
+        public Task SendAsync(InputReport report, CancellationToken cancellationToken)
+        {
+            if (!IsReady)
+                throw new ProbeFailure("已失去接收端就緒狀態。");
+            var characteristic = report.Kind == InputReportKind.Keyboard ? _owner._keyboard : _owner._mouse;
+            var client = report.Kind == InputReportKind.Keyboard ? _keyboardClient : _mouseClient;
+            return _owner.NotifyTargetAsync(characteristic, report.Data, _id, cancellationToken,
+                requireAuthorization: true, pinnedClient: client);
+        }
+
+        public async Task<bool> ReleaseAsync(CancellationToken cancellationToken)
+        {
+            bool success = true;
+            foreach (var (characteristic, client, report) in new[]
+                { (_owner._keyboard, _keyboardClient, HidReports.Keyboard()), (_owner._mouse, _mouseClient, HidReports.Mouse()) })
+            {
+                try
+                {
+                    if (!_device.DeviceInformation.Pairing.IsPaired)
+                        throw new ProbeFailure("原接收端已不再配對。");
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    timeout.CancelAfter(InputRelay.SendTimeout);
+                    // Neutral reports may target the old session after revocation, never a newly selected receiver.
+                    await _owner.NotifyTargetAsync(characteristic, report, _id, timeout.Token,
+                        requireAuthorization: false, pinnedClient: client);
+                }
+                catch (Exception exception) when (exception is ProbeFailure or OperationCanceledException ||
+                    ProbeErrors.IsPlatformFailure(exception))
+                {
+                    success = false;
+                    Console.Error.WriteLine($"警告：遠端放開報告未確認送達（HRESULT 0x{exception.HResult:X8}）。Windows 輸入不等待此回覆。");
+                }
+            }
+            return success;
+        }
+
+        private void ConnectionChanged(BluetoothLEDevice sender, object args)
+        {
+            try
+            {
+                lock (_gate)
+                {
+                    if (!_disposed && sender.ConnectionStatus != BluetoothConnectionStatus.Connected)
+                        _owner.Forget();
+                }
+            }
+            catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
+            {
+                _owner.Forget();
+                ProbeErrors.WritePlatformFailure("檢查橋接連線", exception);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                _device.ConnectionStatusChanged -= ConnectionChanged;
+                _device.Dispose();
+            }
+        }
+    }
 }

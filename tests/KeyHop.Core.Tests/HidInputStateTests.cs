@@ -22,6 +22,9 @@ public sealed class HidInputStateTests
         Assert.True(handoff.ObserveReceiverState(lostState));
         Assert.Equal(InputDestination.Windows, handoff.Destination);
         Assert.False(handoff.ReturnToWindows());
+        Assert.True(handoff.TryEnterRemote(ReceiverState.Ready));
+        Assert.False(handoff.TryEnterRemote(lostState));
+        Assert.Equal(InputDestination.Windows, handoff.Destination);
     }
 
     [Theory]
@@ -104,5 +107,35 @@ public sealed class HidInputStateTests
         Assert.Equal((byte)1, state.MouseButtons);
         Assert.Equal(new byte[4], state.ReleaseAll().Mouse);
         Assert.Equal((byte)0, state.MouseButtons);
+    }
+
+    [Fact]
+    public void KeyUpUsesTheOriginalPhysicalKeyWhenNumLockChangesItsVirtualKey()
+    {
+        var state = new HidInputState();
+        state.UpdateKey(0x61, 0x4F, false, isDown: true);
+        Assert.Equal(new byte[8], state.UpdateKey(0x23, 0x4F, false, isDown: false));
+    }
+
+    [Fact]
+    public void PartialWheelTicksAccumulateAndDoNotSurviveReturn()
+    {
+        var state = new HidInputState();
+        Assert.Equal(0, state.WheelSteps(60));
+        Assert.Equal(1, state.WheelSteps(60));
+        Assert.Equal(0, state.WheelSteps(-60));
+        Assert.Equal(-1, state.WheelSteps(-60));
+        Assert.Equal(0, state.WheelSteps(60));
+        state.ReleaseAll();
+        Assert.Equal(0, state.WheelSteps(60));
+    }
+
+    [Fact]
+    public void InvalidMouseReportDoesNotChangeHeldButtons()
+    {
+        var state = new HidInputState();
+        state.UpdateMouse(0, 0, 0, 1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => state.UpdateMouse(128, 0, 0, 2));
+        Assert.Equal((byte)1, state.MouseButtons);
     }
 }

@@ -23,7 +23,9 @@
 - On an ordinary return, attempt all-keys/all-buttons-up reports. Connection loss can prevent delivery; report that honestly.
 - A force-return shortcut must work independently of remote pointer estimation. Do not promise interception of secure desktop or system-reserved operations.
 - Never record actual keystrokes, mouse activity, credentials, Bluetooth addresses, or persistent device identifiers in diagnostics or source control. `remember` stores only a per-user salted receiver fingerprint. A match can disambiguate selection but must never grant authorization or bypass live pairing and channel checks.
-- Probe commands must not capture physical input. Send synthetic test reports only after explicit user action and verification of one expected paired receiver.
+- `serve` and diagnostics must not capture physical input. Only `bridge --confirm-built-in --enable-input` may install hooks; require live authorization/readiness and an explicit switch before routing input.
+- Keep hook callbacks synchronous and bounded, with no Bluetooth waits or console output. Release local routing before cancelling/awaiting transport work; preserve input order and stop on backpressure instead of losing key-up/button-up events.
+- Pin each input relay to one receiver session. Drain/cancel and attempt neutral reports to that original session before allowing another relay; never redirect queued input to a newly authorized device.
 - Do not enable radios, pair/unpair devices, or advertise Bluetooth automatically during builds/tests. Hardware tests are opt-in and require a built-in adapter and a physical iPad.
 
 ## Engineering practices
@@ -48,10 +50,10 @@
 ## Repository layout and validation
 
 - `src/KeyHop.Core`: platform-independent HID reports and receiver-readiness rules.
-- `src/KeyHop.Probe`: opt-in Windows GATT feasibility probe, not the final input bridge.
+- `src/KeyHop.Probe`: opt-in Windows GATT probe plus stage-three console input bridge; not yet the tray/UI application.
 - `tests/KeyHop.Core.Tests`: deterministic, hardware-free xUnit tests.
 - Build: `dotnet build .\KeyHop.slnx -c Release`.
 - Test: `dotnet test .\tests\KeyHop.Core.Tests\KeyHop.Core.Tests.csproj -c Release`.
 - Publish: `dotnet publish .\src\KeyHop.Probe\KeyHop.Probe.csproj -c Release -r win-x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\win-x64`.
-- Follow [README](README.md) for native checks and the physical iPad acceptance procedure. Never run `serve --confirm-built-in` as part of unattended validation.
+- Follow [README](README.md) for native checks and physical iPad acceptance. Never run `serve --confirm-built-in` or `bridge --confirm-built-in --enable-input` as unattended validation. `verify-input` must remain free of hooks, hotkey registration and cursor movement.
 - Keep the explicitly patched AOT compiler/runtime aligned when updating dependencies; do not disable NuGet auditing to accommodate an older SDK's vulnerable bundled compiler.

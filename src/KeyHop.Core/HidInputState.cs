@@ -13,7 +13,10 @@ public sealed class InputHandoff
     public bool TryEnterRemote(ReceiverState receiverState)
     {
         if (receiverState != ReceiverState.Ready)
+        {
+            ReturnToWindows();
             return false;
+        }
 
         Destination = InputDestination.Receiver;
         return true;
@@ -34,31 +37,64 @@ public sealed class HidInputState
 {
     private readonly HashSet<byte> _modifiers = [];
     private readonly HashSet<byte> _keys = [];
+    private readonly Dictionary<int, byte> _pressed = [];
     private byte _mouseButtons;
+    private int _wheelRemainder;
 
     public byte MouseButtons => _mouseButtons;
 
+    public int WheelSteps(short delta)
+    {
+        int accumulated = _wheelRemainder + delta;
+        _wheelRemainder = accumulated % 120;
+        return accumulated / 120;
+    }
+
     public byte[]? UpdateKey(int virtualKey, int scanCode, bool extended, bool isDown)
     {
-        if (!TryMapKey(virtualKey, scanCode, extended, out byte usage))
-            return null;
+        TryUpdateKey(virtualKey, scanCode, extended, isDown, out var report);
+        return report;
+    }
+
+    public bool TryUpdateKey(int virtualKey, int scanCode, bool extended, bool isDown, out byte[]? report)
+    {
+        report = null;
+        int identity = KeyIdentity(virtualKey, scanCode, extended);
+        byte usage;
+        if (isDown)
+        {
+            if (_pressed.ContainsKey(identity))
+                return true;
+            if (!TryMapKey(virtualKey, scanCode, extended, out usage))
+                return false;
+            _pressed.Add(identity, usage);
+        }
+        else if (!_pressed.Remove(identity, out usage))
+        {
+            return TryMapKey(virtualKey, scanCode, extended, out _);
+        }
 
         HashSet<byte> state = usage is >= 0xE0 and <= 0xE7 ? _modifiers : _keys;
-        bool changed = isDown ? state.Add(usage) : state.Remove(usage);
-        return changed ? CreateKeyboardReport() : null;
+        bool changed = isDown ? state.Add(usage) : !_pressed.ContainsValue(usage) && state.Remove(usage);
+        if (changed)
+            report = CreateKeyboardReport();
+        return true;
     }
 
     public byte[] UpdateMouse(int x, int y, int wheel, byte buttons)
     {
+        byte[] report = HidReports.Mouse(x, y, wheel, buttons);
         _mouseButtons = buttons;
-        return HidReports.Mouse(x, y, wheel, buttons);
+        return report;
     }
 
     public (byte[] Keyboard, byte[] Mouse) ReleaseAll()
     {
         _modifiers.Clear();
         _keys.Clear();
+        _pressed.Clear();
         _mouseButtons = 0;
+        _wheelRemainder = 0;
         return (HidReports.Keyboard(), HidReports.Mouse());
     }
 
@@ -74,6 +110,9 @@ public sealed class HidInputState
         byte[] keys = _keys.Order().ToArray();
         return HidReports.Keyboard(modifiers, keys);
     }
+
+    internal static int KeyIdentity(int virtualKey, int scanCode, bool extended) =>
+        scanCode == 0 ? virtualKey | 0x20000 : scanCode | (extended ? 0x10000 : 0);
 
     private static bool TryMapKey(int virtualKey, int scanCode, bool extended, out byte usage)
     {
@@ -114,6 +153,7 @@ public sealed class HidInputState
             0x1B => 0x29, // Escape
             0x20 => 0x2C, // Space
             0x14 => 0x39, // Caps Lock
+            0x13 => 0x48, // Pause
             0x21 => 0x4B, // Page Up
             0x22 => 0x4E, // Page Down
             0x23 => 0x4D, // End
@@ -127,12 +167,14 @@ public sealed class HidInputState
             0x2E => 0x4C, // Delete
             0x5B => 0xE3, // Left GUI
             0x5C => 0xE7, // Right GUI
+            0x5D => 0x65, // Application
             0x6A => 0x55, // Keypad *
             0x6B => 0x57, // Keypad +
             0x6D => 0x56, // Keypad -
             0x6E => 0x63, // Keypad .
             0x6F => 0x54, // Keypad /
             0x90 => 0x53, // Num Lock
+            0x91 => 0x47, // Scroll Lock
             0xBA => 0x33, // ;
             0xBB => 0x2E, // =
             0xBC => 0x36, // ,
@@ -144,6 +186,7 @@ public sealed class HidInputState
             0xDC => 0x31, // \
             0xDD => 0x30, // ]
             0xDE => 0x34, // '
+            0xE2 => 0x64, // Non-US backslash
             _ => 0
         };
         if (usage != 0)
