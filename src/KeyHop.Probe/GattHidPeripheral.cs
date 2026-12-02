@@ -778,6 +778,33 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             return success;
         }
 
+        public string ConnectionDiagnostics()
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                    return "BLE 連線參數：接收端已釋放，無法讀取。";
+                if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+                    return "BLE 連線參數：此 Windows 版本不提供讀取 API。";
+                try
+                {
+                    var parameters = _device.GetConnectionParameters();
+                    var phy = _device.GetConnectionPhy();
+                    return $"BLE 連線參數（僅讀取，未調整）：間隔 {parameters.ConnectionInterval * 1.25:F2} ms、" +
+                        $"延遲 {parameters.ConnectionLatency} 個連線事件、監督逾時 {parameters.LinkTimeout * 10} ms；" +
+                        $"PHY 傳送 {PhyName(phy.TransmitInfo)}／接收 {PhyName(phy.ReceiveInfo)}。";
+                }
+                catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
+                {
+                    return $"BLE 連線參數：讀取失敗（HRESULT 0x{exception.HResult:X8}）。";
+                }
+            }
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.22000.0")]
+        private static string PhyName(BluetoothLEConnectionPhyInfo info) =>
+            info.IsUncoded2MPhy ? "2M" : info.IsUncoded1MPhy ? "1M" : info.IsCodedPhy ? "Coded" : "未知";
+
         private void ConnectionChanged(BluetoothLEDevice sender, object args)
         {
             try

@@ -8,6 +8,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 {
     private const string WindowClassName = "KeyHop.InputBridge";
     private const uint BeginEntry = 0x8001, EntryReady = 0x8002, RestoreLocal = 0x8003, Close = 0x0010;
+    private const int SurfaceRadius = 32;
     private static WindowsInputBridge? _current;
     private readonly GattHidPeripheral? _peripheral;
     private readonly bool _verifyOnly;
@@ -27,7 +28,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private Exception? _failure;
     private string? _failureCause;
     private nint _window;
+    private nint _surface;
     private long _heartbeat;
+    private long _ignoredHorizontalWheel;
     private int _generation;
     private int _pendingGeneration;
     private int _localOperations;
@@ -37,6 +40,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private volatile bool _hookFailed;
     private bool _movingCursor;
     private bool _cursorParked;
+    private bool _surfaceShown;
     private NativeInput.Point _savedCursor;
     private NativeInput.Point _anchor;
 
@@ -64,7 +68,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         await bridge.StartCoreAsync(cancellationToken);
         await bridge._finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
         await bridge.VerifyMouseRoutingAsync(cancellationToken);
-        Console.WriteLine("Win32 隱藏視窗、訊息迴圈與合成滑鼠轉送驗證成功。未安裝 Hook、註冊快捷鍵、移動游標或啟動藍牙。");
+        Console.WriteLine("Win32 隱藏視窗、隱藏捲動捕捉層、訊息迴圈與合成滑鼠／滾輪轉送驗證成功。未安裝 Hook、註冊快捷鍵、顯示視窗、移動游標或啟動藍牙。");
     }
 
     private async Task VerifyMouseRoutingAsync(CancellationToken cancellationToken)
@@ -98,6 +102,33 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 await relay.Completion.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
                 Volatile.Write(ref _relay, null);
             }
+        }
+        await VerifyWheelRoutingAsync(cancellationToken);
+    }
+
+    private async Task VerifyWheelRoutingAsync(CancellationToken cancellationToken)
+    {
+        var transport = new VerificationTransport();
+        var relay = new InputRelay(transport, ReceiverState.Ready, _ => { });
+        Volatile.Write(ref _relay, relay);
+        try
+        {
+            var horizontal = new NativeInput.MouseData { Position = _anchor, Data = 120u << 16 };
+            if (!HandleMouse(horizontal, 0x020E) || !relay.IsActive || transport.Sent.Task.IsCompleted ||
+                Interlocked.Read(ref _ignoredHorizontalWheel) != 1)
+                throw new ProbeFailure("合成滾輪轉送驗證失敗：水平捲動未被略過或使接收端停止。");
+            var vertical = new NativeInput.MouseData { Position = _anchor, Data = 120u << 16 };
+            if (!HandleMouse(vertical, 0x020A) || !relay.IsActive)
+                throw new ProbeFailure("合成滾輪轉送驗證失敗：垂直滾輪未被攔截。");
+            var report = await transport.Sent.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            if (report.Kind != InputReportKind.Mouse || !report.Data.AsSpan().SequenceEqual(HidReports.Mouse(wheel: 1)))
+                throw new ProbeFailure("合成滾輪轉送驗證失敗：垂直滾輪報告不正確。");
+        }
+        finally
+        {
+            relay.Stop(InputStopReason.Stopped);
+            await relay.Completion.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            Volatile.Write(ref _relay, null);
         }
     }
 
@@ -234,6 +265,16 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 0, 0, 0, 0, 0, 0, module, 0);
             if (_window == 0)
                 throw NativeInput.Error("建立輸入訊息視窗");
+            // Topmost, tool, layered and no-activate; it must stay hit-testable, so never WS_EX_TRANSPARENT.
+            _surface = NativeInput.CreateWindow(0x08080088, WindowClassName, "", 0x80000000,
+                0, 0, 0, 0, 0, 0, module, 0);
+            if (_surface == 0)
+                throw NativeInput.Error("建立捲動捕捉層");
+            // Alpha 0 would let hit-testing fall through to the application underneath.
+            if (NativeInput.SetLayeredWindowAttributes(_surface, 0, 1, 2) == 0)
+                throw NativeInput.Error("設定捲動捕捉層透明度");
+            if (_verifyOnly && NativeInput.SetWindowPos(_surface, -1, 0, 0, 2 * SurfaceRadius, 2 * SurfaceRadius, 0x0010) == 0)
+                throw NativeInput.Error("配置隱藏的捲動捕捉層");
 
             if (!_verifyOnly && !_stopping)
             {
@@ -291,6 +332,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             CheckCleanup(!sessionNotifications || NativeInput.WTSUnRegisterSessionNotification(_window) != 0, "移除工作階段通知");
             CheckCleanup(!secondHotkey || NativeInput.UnregisterHotKey(_window, 2) != 0, "移除強制返回快捷鍵");
             CheckCleanup(!firstHotkey || NativeInput.UnregisterHotKey(_window, 1) != 0, "移除切換快捷鍵");
+            CheckCleanup(_surface == 0 || NativeInput.DestroyWindow(_surface) != 0, "移除捲動捕捉層");
+            _surface = 0;
+            _surfaceShown = false;
             CheckCleanup(_window == 0 || NativeInput.DestroyWindow(_window) != 0, "移除輸入視窗");
             Volatile.Write(ref _window, 0);
             CheckCleanup(!registered || NativeInput.UnregisterClass(WindowClassName, module) != 0, "移除輸入視窗類別");
@@ -425,6 +469,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 _cursorParked = true;
             }
             finally { _movingCursor = false; }
+            ShowSurface();
             lock (_switchGate)
             {
                 if (!IsAvailable || _localOperations != 0 || _pendingGeneration != Volatile.Read(ref _generation))
@@ -434,6 +479,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 }
                 var activeTarget = target;
                 Volatile.Write(ref _target, activeTarget);
+                Interlocked.Exchange(ref _ignoredHorizontalWheel, 0);
                 var relay = new InputRelay(activeTarget, ReceiverState.Ready, _ => Post(RestoreLocal));
                 Volatile.Write(ref _relay, relay);
                 _observing = Task.Run(() => ObserveRelayAsync(relay, activeTarget));
@@ -468,10 +514,15 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             Console.WriteLine($"實體輸入目的地：Windows（{reason}）。不會自動切回接收端。");
             await relay.Completion;
             var metrics = relay.Metrics;
+            double burstPercent = metrics.MovementIntervals == 0 ? 0 : 100.0 * metrics.BurstMovementIntervals / metrics.MovementIntervals;
             Console.WriteLine(
-                $"輸入效能統計（不含按鍵內容／座標）：滑鼠事件 {metrics.MouseEvents}、已合併 {metrics.CoalescedMouseEvents}、已送出報告 {metrics.ReportsSent}；" +
+                $"輸入效能統計（不含按鍵內容／座標）：滑鼠事件 {metrics.MouseEvents}、已合併 {metrics.CoalescedMouseEvents}、已送出報告 {metrics.ReportsSent}、" +
+                $"滾輪事件 {metrics.WheelEvents}、略過水平捲動 {Interlocked.Read(ref _ignoredHorizontalWheel)}；" +
                 $"排隊平均／p95上限／最大 {metrics.AverageQueueMilliseconds:F1}/{metrics.P95QueueMilliseconds:F1}/{metrics.MaximumQueueMilliseconds:F1} ms；" +
-                $"傳送呼叫平均／p95上限／最大 {metrics.AverageSendMilliseconds:F1}/{metrics.P95SendMilliseconds:F1}/{metrics.MaximumSendMilliseconds:F1} ms。");
+                $"傳送呼叫平均／p95上限／最大 {metrics.AverageSendMilliseconds:F1}/{metrics.P95SendMilliseconds:F1}/{metrics.MaximumSendMilliseconds:F1} ms；" +
+                $"移動事件間隔 p50上限／p95上限／最大 {metrics.P50MovementIntervalMilliseconds:F1}/{metrics.P95MovementIntervalMilliseconds:F1}/{metrics.MaximumMovementIntervalMilliseconds:F1} ms" +
+                $"（{metrics.MovementIntervals} 筆，≤1 ms 占 {burstPercent:F0}%）。");
+            Console.WriteLine(target.ConnectionDiagnostics());
             if (!relay.Released)
                 Console.Error.WriteLine("警告：遠端放開報告未確認送達。請檢查 iPad 是否有卡鍵或按鈕仍按住。");
             if (relay.Failure is { } failure)
@@ -508,6 +559,33 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         finally { _movingCursor = false; }
     }
 
+    private void ShowSurface()
+    {
+        // Two-finger touchpad gestures over DirectManipulation apps bypass WH_MOUSE_LL; over this
+        // surface Windows falls back to wheel messages that the hook can forward and suppress.
+        _surfaceShown = true;
+        if (NativeInput.SetWindowPos(_surface, -1, _anchor.X - SurfaceRadius, _anchor.Y - SurfaceRadius,
+                2 * SurfaceRadius, 2 * SurfaceRadius, 0x0010 | 0x0040) == 0)
+            throw NativeInput.Error("顯示捲動捕捉層");
+    }
+
+    private void HideSurface()
+    {
+        // A visible surface would swallow local clicks at the screen center after returning.
+        if (!_surfaceShown || IsRemote)
+            return;
+        // Cleared first so a failure is reported once instead of retried by every RestoreLocal.
+        _surfaceShown = false;
+        if (NativeInput.SetWindowPos(_surface, 0, 0, 0, 0, 0, 0x0080 | 0x0010 | 0x0004 | 0x0002 | 0x0001) == 0)
+            throw NativeInput.Error("隱藏捲動捕捉層");
+    }
+
+    private void RestoreLocalPresentation()
+    {
+        try { HideSurface(); }
+        finally { RestoreCursor(); }
+    }
+
     private nint HandleWindow(nint window, uint message, nuint wParam, nint lParam)
     {
         Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
@@ -517,12 +595,14 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             case EntryReady: CompleteEntry(); return 0;
             case RestoreLocal:
                 _capture.CancelEntry();
-                RestoreCursor();
+                RestoreLocalPresentation();
                 return 0;
             case 0x0113:
                 if (!IsRemote)
-                    RestoreCursor();
+                    RestoreLocalPresentation();
                 return 0;
+            case 0x0021:
+                return 3;
             case 0x0312:
                 // A registered hotkey arriving here bypassed our keyboard hook; do not capture again.
                 RecordFailure(new InvalidOperationException("Keyboard hook did not handle the shortcut."), "切換快捷鍵未經鍵盤 Hook");
@@ -614,6 +694,10 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 int steps = _capture.WheelSteps(unchecked((short)(data.Data >> 16)));
                 if (steps != 0)
                     relay.TryMouse(0, 0, steps, _capture.RemoteButtons);
+                return true;
+            case 0x020E:
+                // The HID mouse report has no horizontal pan; suppress it so Windows does not scroll locally.
+                Interlocked.Increment(ref _ignoredHorizontalWheel);
                 return true;
             default:
                 ReturnLocal(InputStopReason.UnsupportedInput);

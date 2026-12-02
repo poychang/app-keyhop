@@ -98,6 +98,12 @@ internal static unsafe partial class NativeInput
     [LibraryImport("user32.dll", SetLastError = true)]
     internal static partial int DestroyWindow(nint window);
 
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial int SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial int SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
+
     [LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
     internal static partial nint DefWindowProc(nint window, uint message, nuint wParam, nint lParam);
 

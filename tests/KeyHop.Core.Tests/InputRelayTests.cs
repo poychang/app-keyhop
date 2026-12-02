@@ -205,6 +205,32 @@ public sealed class InputRelayTests
         Assert.Equal(0, metrics.MaximumQueueMilliseconds);
     }
 
+    [Fact]
+    public async Task RelayMetricsSummarizeMovementCadenceAndExcludePauses()
+    {
+        var clock = new Clock();
+        var relay = new InputRelay(new Transport(), ReceiverState.Ready, _ => { }, clock);
+        relay.TryMouse(1, 0, 0, 0);
+        foreach (long gap in new long[] { 1, 8, 8, 8, 150, 40 })
+        {
+            clock.Advance(gap);
+            if (gap == 8)
+                relay.TryMouse(0, 0, 1, 0);
+            relay.TryMouse(0, 1, 0, 0);
+        }
+
+        relay.Stop(InputStopReason.ForceReturn);
+        await relay.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+
+        var metrics = relay.Metrics;
+        Assert.Equal(3, metrics.WheelEvents);
+        Assert.Equal(5, metrics.MovementIntervals);
+        Assert.Equal(1, metrics.BurstMovementIntervals);
+        Assert.Equal(8, metrics.P50MovementIntervalMilliseconds);
+        Assert.Equal(50, metrics.P95MovementIntervalMilliseconds);
+        Assert.Equal(40, metrics.MaximumMovementIntervalMilliseconds);
+    }
+
     private sealed class Clock : TimeProvider
     {
         private long _timestamp;

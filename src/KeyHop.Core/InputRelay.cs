@@ -29,12 +29,19 @@ public readonly record struct InputRelayMetrics(
     double MaximumQueueMilliseconds,
     double AverageSendMilliseconds,
     double P95SendMilliseconds,
-    double MaximumSendMilliseconds);
+    double MaximumSendMilliseconds,
+    long WheelEvents,
+    long MovementIntervals,
+    long BurstMovementIntervals,
+    double P50MovementIntervalMilliseconds,
+    double P95MovementIntervalMilliseconds,
+    double MaximumMovementIntervalMilliseconds);
 
 public sealed class InputRelay
 {
     public static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(500);
     public static readonly TimeSpan SendTimeout = TimeSpan.FromMilliseconds(750);
+    public static readonly TimeSpan MaximumMovementInterval = TimeSpan.FromMilliseconds(100);
     private static readonly long[] DurationBucketLimits =
     [
         TimeSpan.TicksPerMillisecond,
@@ -47,6 +54,21 @@ public sealed class InputRelay
         250 * TimeSpan.TicksPerMillisecond,
         500 * TimeSpan.TicksPerMillisecond
     ];
+    // Finer buckets separate a device's steady report cadence from events delivered in bursts.
+    private static readonly long[] IntervalBucketLimits =
+    [
+        TimeSpan.TicksPerMillisecond,
+        2 * TimeSpan.TicksPerMillisecond,
+        4 * TimeSpan.TicksPerMillisecond,
+        6 * TimeSpan.TicksPerMillisecond,
+        8 * TimeSpan.TicksPerMillisecond,
+        10 * TimeSpan.TicksPerMillisecond,
+        12 * TimeSpan.TicksPerMillisecond,
+        16 * TimeSpan.TicksPerMillisecond,
+        20 * TimeSpan.TicksPerMillisecond,
+        30 * TimeSpan.TicksPerMillisecond,
+        50 * TimeSpan.TicksPerMillisecond
+    ];
     private readonly object _gate = new();
     private readonly InputHandoff _handoff = new();
     private readonly InputReportBuffer _buffer = new();
@@ -57,15 +79,21 @@ public sealed class InputRelay
     private readonly TimeProvider _clock;
     private readonly long[] _queueHistogram = new long[DurationBucketLimits.Length + 1];
     private readonly long[] _sendHistogram = new long[DurationBucketLimits.Length + 1];
+    private readonly long[] _intervalHistogram = new long[IntervalBucketLimits.Length + 1];
     private readonly TaskCompletionSource<InputStopReason> _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task _cancelling = Task.CompletedTask;
     private long _mouseEvents;
     private long _coalescedMouseEvents;
+    private long _wheelEvents;
     private long _reportsSent;
     private long _queueTicks;
     private long _sendTicks;
+    private long _intervalTicks;
     private long _maximumQueueTicks;
     private long _maximumSendTicks;
+    private long _maximumIntervalTicks;
+    private long _lastMovement;
+    private bool _hasMovement;
 
     public InputRelay(IInputTransport transport, ReceiverState state, Action<InputStopReason> onStopped,
         TimeProvider? clock = null)
@@ -95,16 +123,24 @@ public sealed class InputRelay
         {
             long queueCount = HistogramCount(_queueHistogram);
             long sendCount = HistogramCount(_sendHistogram);
+            long intervalCount = HistogramCount(_intervalHistogram);
+            long maximumInterval = Interlocked.Read(ref _maximumIntervalTicks);
             return new(
                 Interlocked.Read(ref _mouseEvents),
                 Interlocked.Read(ref _coalescedMouseEvents),
                 Interlocked.Read(ref _reportsSent),
                 AverageMilliseconds(Interlocked.Read(ref _queueTicks), queueCount),
-                PercentileMilliseconds(_queueHistogram, queueCount, Interlocked.Read(ref _maximumQueueTicks)),
+                PercentileMilliseconds(_queueHistogram, DurationBucketLimits, queueCount, Interlocked.Read(ref _maximumQueueTicks), 0.95),
                 ToMilliseconds(Interlocked.Read(ref _maximumQueueTicks)),
                 AverageMilliseconds(Interlocked.Read(ref _sendTicks), sendCount),
-                PercentileMilliseconds(_sendHistogram, sendCount, Interlocked.Read(ref _maximumSendTicks)),
-                ToMilliseconds(Interlocked.Read(ref _maximumSendTicks)));
+                PercentileMilliseconds(_sendHistogram, DurationBucketLimits, sendCount, Interlocked.Read(ref _maximumSendTicks), 0.95),
+                ToMilliseconds(Interlocked.Read(ref _maximumSendTicks)),
+                Interlocked.Read(ref _wheelEvents),
+                intervalCount,
+                Interlocked.Read(ref _intervalHistogram[0]),
+                PercentileMilliseconds(_intervalHistogram, IntervalBucketLimits, intervalCount, maximumInterval, 0.50),
+                PercentileMilliseconds(_intervalHistogram, IntervalBucketLimits, intervalCount, maximumInterval, 0.95),
+                ToMilliseconds(maximumInterval));
         }
     }
 
@@ -132,12 +168,17 @@ public sealed class InputRelay
         {
             if (_handoff.Destination != InputDestination.Receiver)
                 return false;
-            added = _buffer.TryAddMouse(x, y, wheel, buttons, _clock.GetTimestamp(), out coalesced);
+            long timestamp = _clock.GetTimestamp();
+            added = _buffer.TryAddMouse(x, y, wheel, buttons, timestamp, out coalesced);
             if (added)
             {
                 Interlocked.Increment(ref _mouseEvents);
                 if (coalesced)
                     Interlocked.Increment(ref _coalescedMouseEvents);
+                if (wheel != 0)
+                    Interlocked.Increment(ref _wheelEvents);
+                else if (x != 0 || y != 0)
+                    RecordMovement(timestamp);
                 SignalSender();
             }
         }
@@ -184,7 +225,7 @@ public sealed class InputRelay
                     continue;
                 }
                 TimeSpan queueDuration = _clock.GetElapsedTime(timestamp);
-                RecordDuration(_queueHistogram, ref _queueTicks, ref _maximumQueueTicks, queueDuration);
+                RecordDuration(_queueHistogram, DurationBucketLimits, ref _queueTicks, ref _maximumQueueTicks, queueDuration);
                 if (queueDuration > MaximumQueueAge)
                 {
                     Stop(InputStopReason.Backpressure);
@@ -203,7 +244,7 @@ public sealed class InputRelay
                     }
                     finally
                     {
-                        RecordDuration(_sendHistogram, ref _sendTicks, ref _maximumSendTicks,
+                        RecordDuration(_sendHistogram, DurationBucketLimits, ref _sendTicks, ref _maximumSendTicks,
                             _clock.GetElapsedTime(sendStarted));
                     }
                 }
@@ -233,13 +274,26 @@ public sealed class InputRelay
         }
     }
 
-    private void RecordDuration(long[] histogram, ref long total, ref long maximum, TimeSpan duration)
+    private void RecordMovement(long timestamp)
+    {
+        if (_hasMovement)
+        {
+            TimeSpan interval = _clock.GetElapsedTime(_lastMovement, timestamp);
+            // Longer gaps are pauses between gestures, not the device's delivery cadence.
+            if (interval <= MaximumMovementInterval)
+                RecordDuration(_intervalHistogram, IntervalBucketLimits, ref _intervalTicks, ref _maximumIntervalTicks, interval);
+        }
+        _lastMovement = timestamp;
+        _hasMovement = true;
+    }
+
+    private static void RecordDuration(long[] histogram, long[] limits, ref long total, ref long maximum, TimeSpan duration)
     {
         long ticks = Math.Max(0, duration.Ticks);
         Interlocked.Add(ref total, ticks);
         UpdateMaximum(ref maximum, ticks);
         int bucket = 0;
-        while (bucket < DurationBucketLimits.Length && ticks > DurationBucketLimits[bucket])
+        while (bucket < limits.Length && ticks > limits[bucket])
             bucket++;
         Interlocked.Increment(ref histogram[bucket]);
     }
@@ -262,19 +316,19 @@ public sealed class InputRelay
     private static double AverageMilliseconds(long ticks, long count) =>
         count == 0 ? 0 : (double)ticks / count / TimeSpan.TicksPerMillisecond;
 
-    private static double PercentileMilliseconds(long[] histogram, long count, long maximumTicks)
+    private static double PercentileMilliseconds(long[] histogram, long[] limits, long count, long maximumTicks, double percentile)
     {
         if (count == 0)
             return 0;
-        long target = (long)Math.Ceiling(count * 0.95);
+        long target = (long)Math.Ceiling(count * percentile);
         long seen = 0;
         for (int bucket = 0; bucket < histogram.Length; bucket++)
         {
             seen += Interlocked.Read(ref histogram[bucket]);
             if (seen >= target)
-                return bucket == DurationBucketLimits.Length
+                return bucket == limits.Length
                     ? ToMilliseconds(maximumTicks)
-                    : ToMilliseconds(DurationBucketLimits[bucket]);
+                    : ToMilliseconds(limits[bucket]);
         }
         return 0;
     }
