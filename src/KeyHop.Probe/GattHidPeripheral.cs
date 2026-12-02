@@ -151,6 +151,43 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         return candidates;
     }
 
+    internal static async Task<string?> DescribeLinkAsync(string id, CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            return "連線參數：此 Windows 版本不提供讀取 API";
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
+            if (device is null || device.ConnectionStatus != BluetoothConnectionStatus.Connected)
+                return null;
+            return $"連線參數（僅讀取）：{LinkParameters(device)}";
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return "連線參數：讀取逾時";
+        }
+        catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
+        {
+            return $"連線參數：讀取失敗（HRESULT 0x{exception.HResult:X8}）";
+        }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.22000.0")]
+    private static string LinkParameters(BluetoothLEDevice device)
+    {
+        var parameters = device.GetConnectionParameters();
+        var phy = device.GetConnectionPhy();
+        return $"間隔 {parameters.ConnectionInterval * 1.25:F2} ms、" +
+            $"延遲 {parameters.ConnectionLatency} 個連線事件、監督逾時 {parameters.LinkTimeout * 10} ms；" +
+            $"PHY 傳送 {PhyName(phy.TransmitInfo)}／接收 {PhyName(phy.ReceiveInfo)}";
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.22000.0")]
+    private static string PhyName(BluetoothLEConnectionPhyInfo info) =>
+        info.IsUncoded2MPhy ? "2M" : info.IsUncoded1MPhy ? "1M" : info.IsCodedPhy ? "Coded" : "未知";
+
     private async Task<List<ReceiverCandidate>> GetReceiversAsync(CancellationToken cancellationToken)
     {
         var paired = await GetPairedReceiversAsync(cancellationToken);
@@ -788,11 +825,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                     return "BLE 連線參數：此 Windows 版本不提供讀取 API。";
                 try
                 {
-                    var parameters = _device.GetConnectionParameters();
-                    var phy = _device.GetConnectionPhy();
-                    return $"BLE 連線參數（僅讀取，未調整）：間隔 {parameters.ConnectionInterval * 1.25:F2} ms、" +
-                        $"延遲 {parameters.ConnectionLatency} 個連線事件、監督逾時 {parameters.LinkTimeout * 10} ms；" +
-                        $"PHY 傳送 {PhyName(phy.TransmitInfo)}／接收 {PhyName(phy.ReceiveInfo)}。";
+                    return $"BLE 連線參數（僅讀取，未調整）：{LinkParameters(_device)}。";
                 }
                 catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
                 {
@@ -800,10 +833,6 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                 }
             }
         }
-
-        [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.22000.0")]
-        private static string PhyName(BluetoothLEConnectionPhyInfo info) =>
-            info.IsUncoded2MPhy ? "2M" : info.IsUncoded1MPhy ? "1M" : info.IsCodedPhy ? "Coded" : "未知";
 
         private void ConnectionChanged(BluetoothLEDevice sender, object args)
         {

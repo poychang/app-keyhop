@@ -55,8 +55,16 @@ internal static class Program
             {
                 var paired = await GattHidPeripheral.GetPairedReceiversAsync(cancellation.Token);
                 Console.WriteLine($"Windows 已配對的 BLE 裝置數量：{paired.Count}。此清單不代表 HID 通道已就緒或已授權。");
+                Console.WriteLine("已連線的 BLE 裝置共用同一顆內建藍牙無線電；連線參數只讀取、不調整。");
                 foreach (var device in paired)
-                    Console.WriteLine($"{device.Name} | Windows LE：{device.ConnectionDescription}");
+                {
+                    string? link = device.Connected == true
+                        ? await GattHidPeripheral.DescribeLinkAsync(device.Id, cancellation.Token)
+                        : null;
+                    Console.WriteLine(link is null
+                        ? $"{device.Name} | Windows LE：{device.ConnectionDescription}"
+                        : $"{device.Name} | Windows LE：{device.ConnectionDescription} | {link}");
+                }
                 return 0;
             }
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
@@ -348,7 +356,7 @@ internal static class Program
               KeyHop.Probe.exe verify-input
                   驗證 Win32 結構、隱藏視窗訊息迴圈及合成滑鼠轉送；不安裝 Hook、不廣播。
               KeyHop.Probe.exe paired
-                  只列出 Windows 已配對的 BLE 裝置與連線狀態，不廣播或配對。
+                  只列出 Windows 已配對的 BLE 裝置、連線狀態，以及已連線裝置的連線參數（唯讀）；不廣播或配對。
               KeyHop.Probe.exe serve --confirm-built-in
                   只啟動 HID 廣播及固定輸入測試，不攔截實體輸入。
               KeyHop.Probe.exe bridge --confirm-built-in --enable-input
