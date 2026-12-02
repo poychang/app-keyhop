@@ -28,6 +28,7 @@
 - Touchpad gestures over DirectManipulation apps bypass `WH_MOUSE_LL`. While remote, keep the non-activating, hit-testable, alpha-1 topmost capture surface under the parked cursor so they arrive as hookable wheel input. Never make it click-through (`WS_EX_TRANSPARENT` or alpha 0) or activatable, and hide it whenever input returns to Windows.
 - Pin each input relay to one receiver session. Drain/cancel and attempt neutral reports to that original session before allowing another relay; never redirect queued input to a newly authorized device.
 - Do not enable radios, pair/unpair devices, or advertise Bluetooth automatically during builds/tests. Hardware tests are opt-in and require a built-in adapter and a physical iPad.
+- BLE connection parameters and PHY are read-only diagnostics (`GetConnectionParameters`/`GetConnectionPhy`). Do not request parameter changes on the receiver or the user's other Bluetooth devices without an explicit product decision; all links share the built-in radio.
 
 ## Engineering practices
 
