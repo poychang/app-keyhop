@@ -35,6 +35,14 @@
 - `authorize`、`forget`、`release` 與固定輸入測試會先返回本機，且操作完成前禁止再次接管，避免測試報告與實體輸入交錯。上一批傳送尚未結束時也不能重入或切換接收端。
 - 只有明確啟動 `bridge --confirm-built-in --enable-input` 才安裝 Hook；拒絕重新導向主控台輸入／輸出及同一 Windows 工作階段的第二個橋接程序。不自動啟動、提升權限、改系統原則或保存鍵鼠內容。
 
+### 第 3 階段軟體驗證（2026-12-02）
+
+- 程式碼基準：`9d3b339`。Release solution build 為 0 警告、0 錯誤；93 項硬體無關測試全數通過，格式與差異檢查通過。
+- [目前的 Native AOT 發佈檔](./artifacts/win-x64/KeyHop.Probe.exe)：單一 Windows x64 EXE，5,424,128 bytes，已檢查 PE 沒有 CLR header。
+- SHA-256：`03FA2E7C530AC627B4C1E433599901A0CECC718CB0DBF36CB12F1E18FADA9FB0`。
+- 從最終原生 EXE 執行 `--help`、`check`、`paired`、`verify-gatt`、`verify-input` 均成功；未確認的 `serve`、缺少 `--enable-input` 的 `bridge` 以及重新導向的橋接主控台均以結束碼 2 拒絕。
+- 開發驗證沒有安裝實體輸入 Hook、註冊快捷鍵、移動游標、啟動廣播、配對或向 iPad 傳送輸入；沒有修改使用者的裝置記錄。下列實機驗收仍需有人操作 iPad，不能用這些軟體結果代替。
+
 ### 第 3 階段實機驗收
 
 本版尚未由操作者驗收；下面是待確認項目，不以先前固定指令測通代替：
