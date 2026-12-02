@@ -91,8 +91,6 @@ public sealed class InputCaptureState
                 _remoteButtons &= (byte)~button;
             return new(owned, false, 0);
         }
-        if (button > 4)
-            return new(false, false, 0);
         _remoteButtons = isDown ? (byte)(_remoteButtons | button) : (byte)(_remoteButtons & ~button);
         _hid.UpdateMouse(0, 0, 0, _remoteButtons);
         return new(true, true, _remoteButtons);

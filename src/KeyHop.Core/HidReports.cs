@@ -4,6 +4,7 @@ public static class HidReports
 {
     public const byte KeyboardReportId = 1;
     public const byte MouseReportId = 2;
+    public const byte MouseButtonMask = 0x1F;
 
     // HOGP carries the report ID in the Report Reference descriptor, not the payload.
     public static ReadOnlySpan<byte> ReportMap =>
@@ -38,11 +39,12 @@ public static class HidReports
         0x09, 0x01,
         0xA1, 0x00,
         0x05, 0x09,
-        0x19, 0x01, 0x29, 0x03,
+        0x19, 0x01, 0x29, 0x05,
         0x15, 0x00, 0x25, 0x01,
-        0x75, 0x01, 0x95, 0x03,
-        0x81, 0x02,       // Left, right, middle buttons
-        0x75, 0x05, 0x95, 0x01,
+        0x75, 0x01, 0x95, 0x05,
+        // Buttons 4-5 replaced padding bits, so hosts with the older cached map still parse four bytes.
+        0x81, 0x02,       // Left, right, middle, back, forward buttons
+        0x75, 0x03, 0x95, 0x01,
         0x81, 0x01,
         0x05, 0x01,
         0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
@@ -74,7 +76,7 @@ public static class HidReports
 
     public static byte[] Mouse(int x = 0, int y = 0, int wheel = 0, byte buttons = 0)
     {
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(buttons, (byte)7);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(buttons, MouseButtonMask);
         ValidateAxis(x, nameof(x));
         ValidateAxis(y, nameof(y));
         ValidateAxis(wheel, nameof(wheel));

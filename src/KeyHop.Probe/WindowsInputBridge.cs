@@ -68,7 +68,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         await bridge.StartCoreAsync(cancellationToken);
         await bridge._finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
         await bridge.VerifyMouseRoutingAsync(cancellationToken);
-        Console.WriteLine("Win32 隱藏視窗、隱藏捲動捕捉層、訊息迴圈與合成滑鼠／滾輪轉送驗證成功。未安裝 Hook、註冊快捷鍵、顯示視窗、移動游標或啟動藍牙。");
+        Console.WriteLine("Win32 隱藏視窗、隱藏捲動捕捉層、訊息迴圈與合成滑鼠／側鍵／滾輪轉送驗證成功。未安裝 Hook、註冊快捷鍵、顯示視窗、移動游標或啟動藍牙。");
     }
 
     private async Task VerifyMouseRoutingAsync(CancellationToken cancellationToken)
@@ -104,6 +104,34 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             }
         }
         await VerifyWheelRoutingAsync(cancellationToken);
+        await VerifyExtraButtonRoutingAsync(cancellationToken);
+    }
+
+    private async Task VerifyExtraButtonRoutingAsync(CancellationToken cancellationToken)
+    {
+        foreach (var (xButton, mask) in new[] { (1u, (byte)8), (2u, (byte)16) })
+        {
+            var transport = new VerificationTransport();
+            var relay = new InputRelay(transport, ReceiverState.Ready, _ => { });
+            Volatile.Write(ref _relay, relay);
+            try
+            {
+                var data = new NativeInput.MouseData { Position = _anchor, Data = xButton << 16 };
+                if (!HandleMouse(data, 0x020B) || !relay.IsActive)
+                    throw new ProbeFailure("合成側鍵轉送驗證失敗：上一頁／下一頁鍵未被攔截或使接收端停止。");
+                var report = await transport.Sent.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                if (report.Kind != InputReportKind.Mouse || !report.Data.AsSpan().SequenceEqual(HidReports.Mouse(buttons: mask)))
+                    throw new ProbeFailure("合成側鍵轉送驗證失敗：第 4／5 鍵報告不正確。");
+                if (!HandleMouse(data, 0x020C) || !relay.IsActive)
+                    throw new ProbeFailure("合成側鍵轉送驗證失敗：側鍵放開未被攔截或使接收端停止。");
+            }
+            finally
+            {
+                relay.Stop(InputStopReason.Stopped);
+                await relay.Completion.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                Volatile.Write(ref _relay, null);
+            }
+        }
     }
 
     private async Task VerifyWheelRoutingAsync(CancellationToken cancellationToken)
@@ -662,15 +690,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             0x0205 => ((byte)2, false),
             0x0207 => ((byte)4, true),
             0x0208 => ((byte)4, false),
-            0x020B => ((byte)((data.Data >> 16) == 1 ? 8 : 16), true),
-            0x020C => ((byte)((data.Data >> 16) == 1 ? 8 : 16), false),
+            0x020B => (ExtraButton(data.Data), true),
+            0x020C => (ExtraButton(data.Data), false),
             _ => ((byte)0, false)
         };
         if (button != 0)
         {
             var route = _capture.Button(button, down, remote);
-            if (remote && button > 4)
-                ReturnLocal(InputStopReason.UnsupportedInput);
             if (route.SendReport)
                 relay?.TryMouse(0, 0, 0, route.Buttons);
             if (Volatile.Read(ref _localOperations) != 0)
@@ -704,6 +730,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 return false;
         }
     }
+
+    private static byte ExtraButton(uint data) => (data >> 16) switch
+    {
+        1 => 8,
+        2 => 16,
+        _ => 0
+    };
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static nint WindowProcedure(nint window, uint message, nuint wParam, nint lParam)

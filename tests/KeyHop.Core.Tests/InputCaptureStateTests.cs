@@ -71,6 +71,23 @@ public sealed class InputCaptureStateTests
     }
 
     [Fact]
+    public void BackAndForwardButtonsStayRemoteAndAreNotReplayedLocally()
+    {
+        var state = new InputCaptureState();
+        var back = state.Button(8, true, true);
+        Assert.True(back.Suppress);
+        Assert.True(back.SendReport);
+        Assert.Equal(8, back.Buttons);
+        Assert.Equal(24, state.Button(16, true, true).Buttons);
+        Assert.Equal(16, state.Button(8, false, true).Buttons);
+
+        Assert.True(state.Button(16, false, false).Suppress);
+        Assert.False(state.Button(8, true, false).Suppress);
+        Assert.False(state.Button(8, false, false).Suppress);
+        Assert.True(state.PrepareEntry());
+    }
+
+    [Fact]
     public void UnsupportedKeyAndSecureAttentionRequestLocalReturn()
     {
         var state = new InputCaptureState();

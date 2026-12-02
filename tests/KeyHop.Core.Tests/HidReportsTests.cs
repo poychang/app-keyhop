@@ -25,6 +25,7 @@ public sealed class HidReportsTests
     public void MouseEncodesSignedRelativeMovementWheelAndButtons()
     {
         Assert.Equal(new byte[] { 5, 0x81, 127, 0xFF }, HidReports.Mouse(-127, 127, -1, 5));
+        Assert.Equal(new byte[] { 0x18, 0, 0, 0 }, HidReports.Mouse(buttons: 0x18));
         Assert.Equal(new byte[4], HidReports.Mouse());
     }
 
@@ -32,7 +33,7 @@ public sealed class HidReportsTests
     [InlineData(-128, 0, 0, 0)]
     [InlineData(0, 128, 0, 0)]
     [InlineData(0, 0, -128, 0)]
-    [InlineData(0, 0, 0, 8)]
+    [InlineData(0, 0, 0, 32)]
     public void MouseRejectsValuesOutsideItsDescriptor(int x, int y, int wheel, byte buttons)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => HidReports.Mouse(x, y, wheel, buttons));

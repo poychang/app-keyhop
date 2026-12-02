@@ -31,7 +31,7 @@ public sealed class InputReportBuffer
     public bool TryAddMouse(int x, int y, int wheel, byte buttons, long timestamp, out bool coalesced)
     {
         coalesced = false;
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(buttons, (byte)7);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(buttons, HidReports.MouseButtonMask);
         if (!InRange(x) || !InRange(y) || !InRange(wheel))
             return false;
         bool moving = buttons == _buttons && wheel == 0 && (x != 0 || y != 0);
