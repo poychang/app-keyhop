@@ -26,7 +26,11 @@ public sealed class InputReportBuffer
     }
 
     public bool TryAddMouse(int x, int y, int wheel, byte buttons, long timestamp)
+        => TryAddMouse(x, y, wheel, buttons, timestamp, out _);
+
+    public bool TryAddMouse(int x, int y, int wheel, byte buttons, long timestamp, out bool coalesced)
     {
+        coalesced = false;
         ArgumentOutOfRangeException.ThrowIfGreaterThan(buttons, (byte)7);
         if (!InRange(x) || !InRange(y) || !InRange(wheel))
             return false;
@@ -39,6 +43,7 @@ public sealed class InputReportBuffer
                 return false;
             last.X = (int)totalX;
             last.Y = (int)totalY;
+            coalesced = true;
             return true;
         }
         if (_reports.Count == Capacity)

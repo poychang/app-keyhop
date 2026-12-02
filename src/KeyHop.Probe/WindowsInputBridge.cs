@@ -467,6 +467,11 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             };
             Console.WriteLine($"實體輸入目的地：Windows（{reason}）。不會自動切回接收端。");
             await relay.Completion;
+            var metrics = relay.Metrics;
+            Console.WriteLine(
+                $"輸入效能統計（不含按鍵內容／座標）：滑鼠事件 {metrics.MouseEvents}、已合併 {metrics.CoalescedMouseEvents}、已送出報告 {metrics.ReportsSent}；" +
+                $"排隊平均／p95上限／最大 {metrics.AverageQueueMilliseconds:F1}/{metrics.P95QueueMilliseconds:F1}/{metrics.MaximumQueueMilliseconds:F1} ms；" +
+                $"傳送呼叫平均／p95上限／最大 {metrics.AverageSendMilliseconds:F1}/{metrics.P95SendMilliseconds:F1}/{metrics.MaximumSendMilliseconds:F1} ms。");
             if (!relay.Released)
                 Console.Error.WriteLine("警告：遠端放開報告未確認送達。請檢查 iPad 是否有卡鍵或按鈕仍按住。");
             if (relay.Failure is { } failure)

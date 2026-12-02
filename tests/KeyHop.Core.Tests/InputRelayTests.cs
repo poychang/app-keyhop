@@ -177,12 +177,40 @@ public sealed class InputRelayTests
         Assert.Single(transport.Sent);
     }
 
+    [Fact]
+    public async Task RelayMetricsCountCoalescedMovementAndAggregateSendLatency()
+    {
+        var clock = new Clock();
+        var sendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new Transport { Send = _ => sendGate.Task };
+        var relay = new InputRelay(transport, ReceiverState.Ready, _ => { }, clock);
+        relay.TryMouse(1, 0, 0, 0);
+        await transport.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        relay.TryMouse(2, 0, 0, 0);
+        relay.TryMouse(3, 0, 0, 0);
+
+        var pending = relay.Metrics;
+        Assert.Equal(3, pending.MouseEvents);
+        Assert.Equal(1, pending.CoalescedMouseEvents);
+
+        relay.Stop(InputStopReason.ForceReturn);
+        clock.Advance(17);
+        sendGate.SetResult();
+        await relay.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+
+        var metrics = relay.Metrics;
+        Assert.Equal(1, metrics.ReportsSent);
+        Assert.Equal(17, metrics.AverageSendMilliseconds);
+        Assert.Equal(20, metrics.P95SendMilliseconds);
+        Assert.Equal(0, metrics.MaximumQueueMilliseconds);
+    }
+
     private sealed class Clock : TimeProvider
     {
         private long _timestamp;
         public override long TimestampFrequency => 1000;
         public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
-        public void Advance() => Interlocked.Add(ref _timestamp, 1000);
+        public void Advance(long milliseconds = 1000) => Interlocked.Add(ref _timestamp, milliseconds);
     }
 
     private sealed class Transport : IInputTransport
