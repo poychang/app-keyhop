@@ -69,6 +69,9 @@ public static class HidReports
         return report;
     }
 
+    public static byte[] KeyboardRollover(byte modifiers = 0) =>
+        [modifiers, 0, 1, 1, 1, 1, 1, 1];
+
     public static byte[] Mouse(int x = 0, int y = 0, int wheel = 0, byte buttons = 0)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(buttons, (byte)7);
