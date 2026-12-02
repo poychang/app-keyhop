@@ -6,6 +6,9 @@ internal sealed class ProbeFailure(string message) : Exception(message);
 
 internal static class ProbeErrors
 {
+    public static bool IsStorageFailure(Exception exception) =>
+        exception is IOException or InvalidDataException or UnauthorizedAccessException or System.Security.SecurityException;
+
     public static bool IsPlatformFailure(Exception exception) =>
         exception is COMException or UnauthorizedAccessException;
 

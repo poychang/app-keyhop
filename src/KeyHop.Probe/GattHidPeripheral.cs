@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using KeyHop.Core;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
+using Windows.Devices.Enumeration;
 using Windows.Storage.Streams;
 
 namespace KeyHop.Probe;
@@ -30,8 +31,6 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private volatile bool _faulted;
     private volatile bool _stopping;
     private bool _advertisingRequested;
-
-    private sealed record ReceiverCandidate(string Id, string Name);
 
     private GattHidPeripheral(GattServiceProvider provider, GattServiceProvider batteryProvider, GattLocalCharacteristic keyboard,
         GattLocalCharacteristic mouse, GattLocalCharacteristic leds, GattLocalCharacteristic control)
@@ -136,13 +135,29 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         }
     }
 
-    public async Task ListReceiversAsync(CancellationToken cancellationToken)
+    internal static async Task<List<ReceiverCandidate>> GetPairedReceiversAsync(CancellationToken cancellationToken)
     {
-        _listed = [];
+        const string connectionProperty = "System.Devices.Aep.IsConnected";
+        using var enumerationTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        enumerationTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var paired = await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
+            new List<string> { connectionProperty }, DeviceInformationKind.AssociationEndpoint).AsTask(enumerationTimeout.Token);
+        List<ReceiverCandidate> candidates = [];
+        foreach (var device in paired)
+        {
+            bool? connected = device.Properties.TryGetValue(connectionProperty, out var value) && value is bool flag ? flag : null;
+            candidates.Add(new(device.Id, DisplayName(device.Name), device.Pairing.IsPaired, connected, false, false));
+        }
+        return candidates;
+    }
+
+    private async Task<List<ReceiverCandidate>> GetReceiversAsync(CancellationToken cancellationToken)
+    {
+        var paired = await GetPairedReceiversAsync(cancellationToken);
+        var candidates = paired.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
         var ids = _keyboard.SubscribedClients.Select(client => client.Session.DeviceId.Id)
             .Concat(_mouse.SubscribedClients.Select(client => client.Session.DeviceId.Id))
             .Distinct(StringComparer.Ordinal).ToArray();
-        List<ReceiverCandidate> candidates = [];
         foreach (string id in ids)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -150,18 +165,38 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
             if (device is null)
                 throw new ProbeFailure("Windows 無法取得已訂閱接收端的資訊。請重新連線後再執行 receivers。");
-            string name = DisplayName(device.Name);
-            candidates.Add(new(id, name));
-            Console.WriteLine($"{candidates.Count}. {name} | 已配對：{(device.DeviceInformation.Pairing.IsPaired ? "是" : "否")} | 鍵盤通道：{(FindClient(_keyboard, id) is not null ? "已連線" : "未連線")} | 滑鼠通道：{(FindClient(_mouse, id) is not null ? "已連線" : "未連線")}");
+            string pairingId = device.DeviceInformation.Id;
+            candidates[pairingId] = new(pairingId, DisplayName(device.Name), device.DeviceInformation.Pairing.IsPaired,
+                device.ConnectionStatus == BluetoothConnectionStatus.Connected,
+                FindClient(_keyboard, id) is not null, FindClient(_mouse, id) is not null)
+            { SessionDeviceId = id };
         }
-        _listed = candidates;
-        if (candidates.Count == 0)
-            Console.WriteLine("目前沒有 HID 訂閱者。請先配對 iPad，再等待鍵盤與滑鼠兩個報告通道都完成訂閱；只有配對不代表已就緒。");
-        else
-            Console.WriteLine("請對照手上的 iPad 確認接收端名稱，再輸入 authorize <編號>。名稱本身不足以證明裝置身分。");
+        return candidates.Values.OrderByDescending(c => c.Keyboard && c.Mouse)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id, StringComparer.Ordinal).ToList();
     }
 
-    public async Task AuthorizeAsync(int number, CancellationToken cancellationToken)
+    public async Task ListReceiversAsync(byte[]? remembered, CancellationToken cancellationToken, bool numbered = true)
+    {
+        if (numbered)
+            _listed = [];
+        var candidates = await GetReceiversAsync(cancellationToken);
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var c = candidates[i];
+            string saved = remembered is not null && RememberedReceiver.Matches(remembered, c.Id) ? " | 已記住" : "";
+            bool authorized = c.SessionDeviceId is not null && c.SessionDeviceId == Volatile.Read(ref _authorizedId);
+            string prefix = numbered ? $"{i + 1}. " : "";
+            Console.WriteLine($"{prefix}{c.Name}{saved} | 已配對：{(c.Paired ? "是" : "否")} | Windows LE：{c.ConnectionDescription} | 鍵盤訂閱：{(c.Keyboard ? "有" : "無")} | 滑鼠訂閱：{(c.Mouse ? "有" : "無")} | 本次授權：{(authorized ? "是" : "否")}");
+        }
+        if (numbered)
+            _listed = candidates;
+        if (!candidates.Any(c => c.Keyboard && c.Mouse && c.Paired))
+            Console.WriteLine("尚無已配對且鍵鼠皆訂閱的 BLE 接收端。請在 iPad「設定 > 藍牙」連線，再執行 receivers；傳統藍牙或只有系統配對標示不算就緒。");
+        else if (numbered)
+            Console.WriteLine("核對手上的 iPad 與兩端配對提示，只對預期裝置輸入 authorize <編號>。名稱相同時不要猜編號。");
+    }
+
+    public async Task AuthorizeAsync(int number, byte[]? remembered, CancellationToken cancellationToken)
     {
         if (number < 1 || number > _listed.Count)
             throw new ProbeFailure("請選擇最近一次 receivers 清單中的編號。");
@@ -173,9 +208,15 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             if (!released)
                 throw new ProbeFailure("無法向前一個接收端送達放開報告。選擇其他接收端前，請先確認是否有按鍵或滑鼠按鈕卡住。");
         }
-        var keyboard = FindClient(_keyboard, candidate.Id)
+        var current = await GetReceiversAsync(cancellationToken);
+        if (candidate.SelectionError(current, remembered) is { } reason)
+            throw new ProbeFailure(reason);
+        string? sessionId = current.First(c => c.Id == candidate.Id).SessionDeviceId;
+        if (sessionId is null || await EvaluateReceiverAsync(sessionId, cancellationToken) != ReceiverState.Ready)
+            throw new ProbeFailure("授權要求鍵盤與滑鼠報告通道都連至同一個已配對接收端，且兩個通道都已連線、未暫停。");
+        var keyboard = FindClient(_keyboard, sessionId)
             ?? throw new ProbeFailure("選取的鍵盤通道已斷線。請重新執行 receivers。");
-        Volatile.Write(ref _authorizedId, candidate.Id);
+        Volatile.Write(ref _authorizedId, sessionId);
         var session = keyboard.Session;
         _authorizedSession = session;
         session.SessionStatusChanged += SessionStatusChanged;
@@ -187,9 +228,36 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         Console.WriteLine($"已授權（僅限此次程序）：{candidate.Name}。輸入目的地仍是 Windows；測試須手動輸入指令。");
     }
 
+    public async Task RememberAsync(RememberedReceiver store, CancellationToken cancellationToken)
+    {
+        string? id = Volatile.Read(ref _authorizedId);
+        if (id is null)
+            throw new ProbeFailure("請先用 receivers 核對身分，再用 authorize <編號> 授權。");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
+        if (device is null || await GetStateAsync(cancellationToken) != ReceiverState.Ready || id != Volatile.Read(ref _authorizedId))
+            throw new ProbeFailure("只有已核對、已授權且鍵鼠通道就緒的接收端可以記住。");
+        try { store.Save(device.DeviceInformation.Id); }
+        catch (InvalidOperationException) { throw new ProbeFailure("已有其他接收端紀錄，請先執行 forget。"); }
+        catch (Exception ex) when (ProbeErrors.IsStorageFailure(ex))
+        {
+            throw new ProbeFailure($"無法儲存接收端記錄（HRESULT 0x{ex.HResult:X8}）。請檢查個人設定目錄權限與既有記錄；未確認儲存成功。");
+        }
+        Console.WriteLine("已記住此接收端供下次辨識。下次連線仍須人工授權，不會自動傳送輸入。");
+    }
+
+    public bool HasAuthorization => Volatile.Read(ref _authorizedId) is not null;
+
     public async Task<ReceiverState> GetStateAsync(CancellationToken cancellationToken)
     {
         string? id = Volatile.Read(ref _authorizedId);
+        var state = await EvaluateReceiverAsync(id, cancellationToken);
+        return id == Volatile.Read(ref _authorizedId) ? state : ReceiverState.AwaitingAuthorization;
+    }
+
+    private async Task<ReceiverState> EvaluateReceiverAsync(string? id, CancellationToken cancellationToken)
+    {
         bool paired = false;
         if (id is not null && IsAdvertising)
         {
@@ -198,8 +266,6 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
             paired = device?.DeviceInformation.Pairing.IsPaired == true;
         }
-        if (id != Volatile.Read(ref _authorizedId))
-            return ReceiverState.AwaitingAuthorization;
         var keyboard = id is null ? null : FindClient(_keyboard, id);
         var mouse = id is null ? null : FindClient(_mouse, id);
         return ReceiverReadiness.Evaluate(new(
@@ -400,9 +466,14 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             if (progress == AdvertisementProgress.Failed)
             {
                 _faulted = true;
-                string detail = args.Error == BluetoothError.Success
-                    ? "Windows 未提供錯誤碼，不能據此判定是系統原則或權限問題。"
-                    : $"Windows 回報藍牙錯誤：{args.Error}。";
+                string detail = args.Error switch
+                {
+                    BluetoothError.DisabledByPolicy => "Windows 明確回報系統原則禁止此操作。請洽系統管理員確認藍牙廣播原則。",
+                    BluetoothError.RadioNotAvailable => "無法使用藍牙無線電。請檢查內建藍牙開關及裝置管理員狀態。",
+                    BluetoothError.ResourceInUse => "藍牙資源使用中。請先關閉其他周邊廣播程式，再重新啟動 KeyHop。",
+                    BluetoothError.Success => "Windows 未提供錯誤碼，不能據此判定是系統原則或權限問題。",
+                    _ => $"Windows 回報藍牙錯誤：{args.Error}。請先執行 check 核對介面與廣播原則。"
+                };
                 failure = $"{service}廣播無法使用：{description}（{args.Status} / {args.Error}）。{detail}請勿繼續配對。";
             }
             else if (IsAdvertising)

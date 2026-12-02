@@ -22,7 +22,7 @@
 - On disconnect, stop, suspension, lock, or error, immediately restore local input; never wait on Bluetooth to release local capture.
 - On an ordinary return, attempt all-keys/all-buttons-up reports. Connection loss can prevent delivery; report that honestly.
 - A force-return shortcut must work independently of remote pointer estimation. Do not promise interception of secure desktop or system-reserved operations.
-- Never record actual keystrokes, mouse activity, credentials, Bluetooth addresses, or persistent device identifiers in diagnostics or source control. Store eventual device authorization privately per user, with an explicit forget operation.
+- Never record actual keystrokes, mouse activity, credentials, Bluetooth addresses, or persistent device identifiers in diagnostics or source control. `remember` stores only a per-user salted receiver fingerprint. A match can disambiguate selection but must never grant authorization or bypass live pairing and channel checks.
 - Probe commands must not capture physical input. Send synthetic test reports only after explicit user action and verification of one expected paired receiver.
 - Do not enable radios, pair/unpair devices, or advertise Bluetooth automatically during builds/tests. Hardware tests are opt-in and require a built-in adapter and a physical iPad.
 

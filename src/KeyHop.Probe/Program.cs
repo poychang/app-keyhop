@@ -14,13 +14,13 @@ internal static class Program
             PrintHelp();
             return 0;
         }
-        if (args is not (["check"] or ["verify-gatt"] or ["serve", "--confirm-built-in"]))
+        if (args is not (["check"] or ["paired"] or ["verify-gatt"] or ["forget"] or ["serve", "--confirm-built-in"]))
         {
             Console.Error.WriteLine("錯誤：參數無效。請用 --help 查看說明；啟動廣播須使用：serve --confirm-built-in");
             return 2;
         }
 
-        Console.WriteLine($"KeyHop 第一階段驗證工具 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
+        Console.WriteLine($"KeyHop 第二階段：啟動檢查與配對引導 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
         Console.WriteLine("輸入目的地：Windows。本工具不會攔截實體鍵盤或滑鼠輸入。");
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, eventArgs) =>
@@ -31,6 +31,20 @@ internal static class Program
         Console.CancelKeyPress += onCancel;
         try
         {
+            if (args is ["forget"])
+            {
+                ClearRemembered(UserStore());
+                Console.WriteLine("未開啟藍牙；不變更其他執行中程序的授權。");
+                return 0;
+            }
+            if (args is ["paired"])
+            {
+                var paired = await GattHidPeripheral.GetPairedReceiversAsync(cancellation.Token);
+                Console.WriteLine($"Windows 已配對的 BLE 裝置數量：{paired.Count}。此清單不代表 HID 通道已就緒或已授權。");
+                foreach (var device in paired)
+                    Console.WriteLine($"{device.Name} | Windows LE：{device.ConnectionDescription}");
+                return 0;
+            }
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
             {
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -45,12 +59,16 @@ internal static class Program
                 Console.WriteLine("GATT 服務結構建立成功。未啟動廣播，也未傳送輸入。");
                 return 0;
             }
+            var store = UserStore();
+            bool remembered = LoadRemembered(store) is not null;
             await peripheral.StartAsync(cancellation.Token);
-            Console.WriteLine("請在 iPad「設定 > 藍牙」進行配對，並依 Windows 的系統提示操作。");
-            Console.WriteLine("Windows 廣播的是電腦名稱，不一定是 KeyHop。請只接受預期 iPad 的配對。");
+            Console.WriteLine($"配對步驟：請在 iPad「設定 > 藍牙」尋找這台電腦（Windows 電腦名稱：{Environment.MachineName}），不一定顯示 KeyHop。");
+            Console.WriteLine("若有同名項目，不要按名稱或排列順序猜測。可先 quit 對照停止廣播前後的清單，再啟動本工具，尋找隨 HID 廣播新出現的項目。已配對項目可能保留。");
+            Console.WriteLine("只接受手上 iPad 與本機對應的系統配對提示；若顯示驗證碼，兩端須相符。執行 receivers 確認 BLE 鍵鼠皆已訂閱；無法辨識時請停止，不授權。");
+            Console.WriteLine(remembered ? "已有記住的接收端；僅可手動授權該接收端，或用 forget 移除記錄。" : "尚未記住接收端。授權後可選擇 remember。");
             PrintCommands();
             Console.WriteLine("完成配對後再執行 receivers；只授權手上正在測試的 iPad。");
-            await CommandLoopAsync(peripheral, cancellation.Token);
+            await CommandLoopAsync(peripheral, store, cancellation.Token);
             return 0;
         }
         catch (ProbeFailure exception)
@@ -76,7 +94,34 @@ internal static class Program
         }
     }
 
-    private static async Task CommandLoopAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken)
+    private static RememberedReceiver UserStore()
+    {
+        string folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(folder))
+            throw new ProbeFailure("無法取得目前使用者的本機設定目錄；不會將裝置記錄寫入共用位置。");
+        return new(Path.Combine(folder, "KeyHop", "receiver.dat"));
+    }
+
+    private static byte[]? LoadRemembered(RememberedReceiver store)
+    {
+        try { return store.Load(); }
+        catch (Exception ex) when (ProbeErrors.IsStorageFailure(ex))
+        {
+            throw new ProbeFailure($"無法讀取接收端記錄（HRESULT 0x{ex.HResult:X8}）。請檢查個人設定目錄權限，或用 KeyHop.Probe.exe forget 移除損壞的記錄。");
+        }
+    }
+
+    private static void ClearRemembered(RememberedReceiver store)
+    {
+        try { store.Clear(); }
+        catch (Exception ex) when (ProbeErrors.IsStorageFailure(ex))
+        {
+            throw new ProbeFailure($"無法移除接收端記錄（HRESULT 0x{ex.HResult:X8}）。請檢查個人設定目錄的寫入權限。");
+        }
+        Console.WriteLine("目前使用者沒有已記住的接收端。Windows 系統配對保持不變。");
+    }
+
+    private static async Task CommandLoopAsync(GattHidPeripheral peripheral, RememberedReceiver store, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -91,10 +136,13 @@ internal static class Program
                 switch (command)
                 {
                     case ["receivers"]:
-                        await peripheral.ListReceiversAsync(cancellationToken);
+                        await peripheral.ListReceiversAsync(LoadRemembered(store), cancellationToken);
                         break;
                     case ["authorize", var number] when int.TryParse(number, out int index):
-                        await peripheral.AuthorizeAsync(index, cancellationToken);
+                        await peripheral.AuthorizeAsync(index, LoadRemembered(store), cancellationToken);
+                        break;
+                    case ["remember"]:
+                        await peripheral.RememberAsync(store, cancellationToken);
                         break;
                     case ["status"]:
                         var state = await peripheral.GetStateAsync(cancellationToken);
@@ -109,13 +157,24 @@ internal static class Program
                             _ => "未知狀態"
                         };
                         Console.WriteLine($"接收端狀態：{description}（{state}）");
+                        byte[]? remembered = LoadRemembered(store);
+                        Console.WriteLine($"本次授權：{(peripheral.HasAuthorization ? "有" : "無")} | 已記住接收端：{(remembered is null ? "無" : "有")} | 實體輸入目的地：Windows");
                         Console.WriteLine(peripheral.IsBatteryPublished
                             ? "電量服務（Battery）：已發佈（Started）"
                             : "電量服務（Battery）：未確認發佈；不阻擋鍵鼠測試，請在驗收紀錄註記。");
+                        await peripheral.ListReceiversAsync(remembered, cancellationToken, numbered: false);
                         break;
                     case ["forget"]:
-                        await peripheral.ReleaseAsync();
-                        peripheral.Forget();
+                        try
+                        {
+                            if (peripheral.HasAuthorization)
+                                await peripheral.ReleaseAsync();
+                        }
+                        finally
+                        {
+                            peripheral.Forget();
+                            ClearRemembered(store);
+                        }
                         break;
                     case ["release"]:
                         if (!await peripheral.ReleaseAsync())
@@ -125,7 +184,7 @@ internal static class Program
                         await RunSyntheticInputAsync(peripheral, command, cancellationToken);
                         break;
                     default:
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、status、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -248,20 +307,23 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            KeyHop（鍵躍）－第一階段：內建藍牙與 iPad 可行性驗證
+            KeyHop（鍵躍）－第二階段：啟動檢查與配對引導
 
               KeyHop.Probe.exe check
-                  只讀取藍牙能力；不廣播、不配對，也不變更藍牙開關。
+                  只讀取藍牙能力、硬體識別線索與廣播原則；不廣播、不變更設定。
               KeyHop.Probe.exe verify-gatt
                   檢查藍牙能力並建立 HID GATT 服務結構，不啟動廣播。
+              KeyHop.Probe.exe paired
+                  只列出 Windows 已配對的 BLE 裝置與連線狀態，不廣播或配對。
               KeyHop.Probe.exe serve --confirm-built-in
                   確認電腦只使用內建藍牙後，明確同意啟動 HID 廣播。
+              KeyHop.Probe.exe forget
+                  移除目前使用者記住的接收端；不開啟藍牙、不解除系統配對。
 
-            本工具不攔截實體輸入、不儲存授權，也沒有系統匣介面或邊緣切換。
+            記住裝置不等於授權。每次連線仍須人工授權；本工具不攔截實體輸入。
             文字測試會輸入固定字串 KeyHop（美式鍵盤配置），不會按 Enter。
             請使用實體 iPad，以及可丟棄的備忘錄或安全的點擊目標。
-            Native AOT 發佈及 iPad 文字、游標移動、點擊測試必須全部通過，
-            才能繼續開發完整應用程式。目前尚未宣稱支援 iPad。
+            僅針對已驗收的本機組合；不代表所有 iPad／iPadOS 均已驗證。
             """);
         PrintCommands();
     }
@@ -270,8 +332,9 @@ internal static class Program
     {
         Console.WriteLine("""
             互動指令（啟動 serve 後使用）：
-              receivers         列出已訂閱 HID 報告的接收端
+              receivers         列出已配對 BLE 裝置及 HID 訂閱者，分別顯示連線、通道與授權
               authorize <編號>  授權指定接收端，例如 authorize 1
+              remember          記住已授權且就緒的接收端，但不自動授權
               status            查看接收端狀態
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
@@ -281,7 +344,7 @@ internal static class Program
               wheel [刻度]      捲動游標下方內容，不會移動游標；預設 -1
                                 刻度 -20 到 20，不可為 0；例如 wheel -5
               release           嘗試放開全部按鍵與滑鼠按鈕
-              forget            嘗試放開輸入並清除此程序的授權，不移除系統配對
+              forget            嘗試放開輸入，清除本次授權與已記住的接收端，不解除系統配對
               quit              停止驗證工具
             """);
     }
