@@ -25,6 +25,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private GattHidPeripheral.InputTarget? _target;
     private GattHidPeripheral.InputTarget? _pendingTarget;
     private Exception? _failure;
+    private string? _failureCause;
     private nint _window;
     private long _heartbeat;
     private int _generation;
@@ -62,7 +63,42 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         await using var bridge = new WindowsInputBridge(null, verifyOnly: true);
         await bridge.StartCoreAsync(cancellationToken);
         await bridge._finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-        Console.WriteLine("Win32 隱藏視窗與訊息迴圈驗證成功。未安裝 Hook、註冊快捷鍵、移動游標或啟動藍牙。");
+        await bridge.VerifyMouseRoutingAsync(cancellationToken);
+        Console.WriteLine("Win32 隱藏視窗、訊息迴圈與合成滑鼠轉送驗證成功。未安裝 Hook、註冊快捷鍵、移動游標或啟動藍牙。");
+    }
+
+    private async Task VerifyMouseRoutingAsync(CancellationToken cancellationToken)
+    {
+        // Synthetic events must not depend on the shared desktop's live cursor position.
+        _anchor = new() { X = 1000000, Y = 1000000 };
+        foreach (var (x, y) in new[] { (12, -7), (-9, 14) })
+        {
+            var transport = new VerificationTransport();
+            var relay = new InputRelay(transport, ReceiverState.Ready, _ => { });
+            Volatile.Write(ref _relay, relay);
+            try
+            {
+                var movement = new NativeInput.MouseData
+                {
+                    Position = new() { X = _anchor.X + x, Y = _anchor.Y + y }
+                };
+                if (!HandleMouse(new() { Position = _anchor }, 0x0200) || !relay.IsActive ||
+                    !HandleMouse(movement, 0x0200) || !relay.IsActive)
+                    throw new ProbeFailure("合成滑鼠轉送驗證失敗：正常位移被判定為 Hook 失效。");
+                var report = await transport.Sent.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                if (report.Kind != InputReportKind.Mouse || !report.Data.AsSpan().SequenceEqual(HidReports.Mouse(x, y)))
+                    throw new ProbeFailure("合成滑鼠轉送驗證失敗：停放事件或相對位移報告不正確。");
+                ReturnLocal();
+                if (HandleMouse(movement, 0x0200))
+                    throw new ProbeFailure("合成滑鼠轉送驗證失敗：返回後仍攔截本機移動。");
+            }
+            finally
+            {
+                relay.Stop(InputStopReason.Stopped);
+                await relay.Completion.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                Volatile.Write(ref _relay, null);
+            }
+        }
     }
 
     private async Task StartCoreAsync(CancellationToken cancellationToken)
@@ -152,7 +188,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         if (NativeInput.PostMessage(window, message, wParam, 0) != 0)
             return true;
         _hookFailed = true;
-        Interlocked.CompareExchange(ref _failure, NativeInput.Error("喚醒輸入訊息迴圈"), null);
+        if (Interlocked.CompareExchange(ref _failure, NativeInput.Error("喚醒輸入訊息迴圈"), null) is null)
+            Volatile.Write(ref _failureCause, "無法喚醒輸入訊息迴圈");
         Volatile.Read(ref _relay)?.Stop(InputStopReason.HookFailure);
         return false;
     }
@@ -271,13 +308,15 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             RecordFailure(NativeInput.Error(operation));
     }
 
-    private void RecordFailure(Exception exception)
+    private void RecordFailure(Exception exception, string cause = "原生輸入操作失敗")
     {
         _hookFailed = true;
         bool first = Interlocked.CompareExchange(ref _failure, exception, null) is null;
+        if (first)
+            Volatile.Write(ref _failureCause, cause);
         ReturnLocal(InputStopReason.HookFailure);
         if (first)
-            _ = Task.Run(() => Console.Error.WriteLine($"錯誤：輸入橋接已停用（HRESULT 0x{exception.HResult:X8}）。Windows 輸入已放行，請 quit 後重新啟動。"));
+            _ = Task.Run(() => Console.Error.WriteLine($"錯誤：輸入橋接已停用（{cause}；HRESULT 0x{exception.HResult:X8}）。Windows 輸入已放行，請 quit 後重新啟動。"));
     }
 
     private async Task MonitorAsync()
@@ -291,7 +330,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                     return;
                 if (Environment.TickCount64 - Interlocked.Read(ref _heartbeat) > 500)
                 {
-                    RecordFailure(new TimeoutException("Input message loop stalled."));
+                    RecordFailure(new TimeoutException("Input message loop stalled."), "輸入訊息迴圈超過 500 ms 未回應");
                     return;
                 }
                 if (!NativeInput.IsDefaultInputDesktop())
@@ -375,13 +414,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 _ = Task.Run(() => Console.Error.WriteLine("未切換：本階段僅支援一般互動桌面及單一螢幕。"));
                 return;
             }
-            if (NativeInput.GetCursorPos(out _savedCursor) == 0)
+            if (NativeInput.GetPhysicalCursorPos(out _savedCursor) == 0)
                 throw NativeInput.Error("讀取本機游標");
             _anchor = new() { X = NativeInput.GetSystemMetrics(0) / 2, Y = NativeInput.GetSystemMetrics(1) / 2 };
             _movingCursor = true;
             try
             {
-                if (NativeInput.SetCursorPos(_anchor.X, _anchor.Y) == 0)
+                if (NativeInput.SetPhysicalCursorPos(_anchor.X, _anchor.Y) == 0)
                     throw NativeInput.Error("停放本機游標");
                 _cursorParked = true;
             }
@@ -422,7 +461,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 InputStopReason.Backpressure => "輸入積壓",
                 InputStopReason.UnsupportedInput => "遇到未支援的輸入",
                 InputStopReason.DesktopChanged => "桌面或工作階段改變",
-                InputStopReason.HookFailure => "輸入 Hook 失效",
+                InputStopReason.HookFailure => $"輸入 Hook 失效：{Volatile.Read(ref _failureCause) ?? "未確認原因"}",
                 InputStopReason.Stopped => "橋接停止",
                 _ => "報告傳送失敗"
             };
@@ -457,7 +496,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         _movingCursor = true;
         try
         {
-            if (NativeInput.SetCursorPos(_savedCursor.X, _savedCursor.Y) == 0)
+            if (NativeInput.SetPhysicalCursorPos(_savedCursor.X, _savedCursor.Y) == 0)
                 throw NativeInput.Error("還原本機游標");
             _cursorParked = false;
         }
@@ -466,6 +505,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 
     private nint HandleWindow(nint window, uint message, nuint wParam, nint lParam)
     {
+        Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
         switch (message)
         {
             case BeginEntry: StartEntry(unchecked((int)wParam)); return 0;
@@ -475,13 +515,12 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 RestoreCursor();
                 return 0;
             case 0x0113:
-                Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
                 if (!IsRemote)
                     RestoreCursor();
                 return 0;
             case 0x0312:
                 // A registered hotkey arriving here bypassed our keyboard hook; do not capture again.
-                RecordFailure(new InvalidOperationException("Keyboard hook did not handle the shortcut."));
+                RecordFailure(new InvalidOperationException("Keyboard hook did not handle the shortcut."), "切換快捷鍵未經鍵盤 Hook");
                 return 0;
             case 0x02B1 when wParam is 2 or 4 or 6 or 7:
             case 0x0218 when wParam == 4:
@@ -500,6 +539,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 
     private bool HandleKeyboard(NativeInput.KeyboardData data, uint message)
     {
+        Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
         if ((data.Flags & 0x10) != 0 || message is not (0x0100 or 0x0101 or 0x0104 or 0x0105))
             return false;
         var relay = Volatile.Read(ref _relay);
@@ -524,6 +564,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 
     private bool HandleMouse(NativeInput.MouseData data, uint message)
     {
+        Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
         if (_movingCursor || (data.Flags & 1) != 0)
             return false;
         var relay = Volatile.Read(ref _relay);
@@ -558,14 +599,11 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         switch (message)
         {
             case 0x0200:
-                if (NativeInput.GetCursorPos(out var cursor) == 0)
-                    throw NativeInput.Error("檢查本機游標");
-                if (cursor.X != _anchor.X || cursor.Y != _anchor.Y)
-                {
-                    ReturnLocal(InputStopReason.HookFailure);
-                    return false;
-                }
-                relay.TryMouse(data.Position.X - _anchor.X, data.Position.Y - _anchor.Y, 0, _capture.RemoteButtons);
+                // The event position and a later cursor query are not an atomic snapshot.
+                int x = data.Position.X - _anchor.X;
+                int y = data.Position.Y - _anchor.Y;
+                if (x != 0 || y != 0)
+                    relay.TryMouse(x, y, 0, _capture.RemoteButtons);
                 return true;
             case 0x020A:
                 int steps = _capture.WheelSteps(unchecked((short)(data.Data >> 16)));
@@ -648,5 +686,16 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     {
         private WindowsInputBridge? _owner = owner;
         public void Dispose() => Interlocked.Exchange(ref _owner, null)?.FinishLocalOperation();
+    }
+
+    private sealed class VerificationTransport : IInputTransport
+    {
+        public TaskCompletionSource<InputReport> Sent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task SendAsync(InputReport report, CancellationToken cancellationToken)
+        {
+            Sent.TrySetResult(report);
+            return Task.CompletedTask;
+        }
+        public Task<bool> ReleaseAsync(CancellationToken cancellationToken) => Task.FromResult(true);
     }
 }

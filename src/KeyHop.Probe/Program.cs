@@ -346,7 +346,7 @@ internal static class Program
               KeyHop.Probe.exe verify-gatt
                   檢查藍牙能力並建立 HID GATT 服務結構，不啟動廣播。
               KeyHop.Probe.exe verify-input
-                  驗證 Win32 結構與隱藏視窗訊息迴圈；不安裝 Hook、不廣播。
+                  驗證 Win32 結構、隱藏視窗訊息迴圈及合成滑鼠轉送；不安裝 Hook、不廣播。
               KeyHop.Probe.exe paired
                   只列出 Windows 已配對的 BLE 裝置與連線狀態，不廣播或配對。
               KeyHop.Probe.exe serve --confirm-built-in

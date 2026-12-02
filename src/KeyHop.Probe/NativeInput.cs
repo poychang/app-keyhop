@@ -147,10 +147,10 @@ internal static unsafe partial class NativeInput
     internal static partial nint SetThreadDpiAwarenessContext(nint context);
 
     [LibraryImport("user32.dll", SetLastError = true)]
-    internal static partial int GetCursorPos(out Point point);
+    internal static partial int GetPhysicalCursorPos(out Point point);
 
     [LibraryImport("user32.dll", SetLastError = true)]
-    internal static partial int SetCursorPos(int x, int y);
+    internal static partial int SetPhysicalCursorPos(int x, int y);
 
     [LibraryImport("user32.dll")]
     internal static partial int GetSystemMetrics(int index);
