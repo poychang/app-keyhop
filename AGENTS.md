@@ -53,7 +53,7 @@
 ## Repository layout and validation
 
 - `src/KeyHop.Core`: platform-independent HID reports and receiver-readiness rules.
-- `src/KeyHop.Probe`: opt-in Windows GATT probe plus stage-three console input bridge; not yet the tray/UI application.
+- `src/KeyHop.Probe`: opt-in Windows GATT probe plus stage-four console input bridge; not yet the tray/UI application.
 - `tests/KeyHop.Core.Tests`: deterministic, hardware-free xUnit tests.
 - Build: `dotnet build .\KeyHop.slnx -c Release`.
 - Test: `dotnet test .\tests\KeyHop.Core.Tests\KeyHop.Core.Tests.csproj -c Release`.
