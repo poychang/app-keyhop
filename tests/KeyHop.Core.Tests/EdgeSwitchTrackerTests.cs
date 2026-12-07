@@ -195,14 +195,36 @@ public sealed class EdgeSwitchTrackerTests
     }
 
     [Theory]
-    [InlineData(InputEdge.Left, 1, 0)]
-    [InlineData(InputEdge.Right, -1, 0)]
-    public void EntryPositioningMovesReceiverCursorToTheOppositeEdge(InputEdge entered, int signX, int signY)
+    [InlineData(InputEdge.Left, 1, -1)]
+    [InlineData(InputEdge.Right, -1, -1)]
+    public void EntryPositioningMovesReceiverCursorToTheOppositeEdgeAtItsTop(InputEdge entered, int signX, int signY)
     {
         var (x, y) = EdgeSwitchTracker.EntryPositioning(entered);
 
         Assert.Equal(signX * EdgeSwitchTracker.EntryPositioningDistance, x);
         Assert.Equal(signY * EdgeSwitchTracker.EntryPositioningDistance, y);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1000, 600, 0)]
+    [InlineData(999, 0, 1000, 600, 600)]
+    [InlineData(500, 0, 1001, 600, 300)]
+    [InlineData(-300, -300, 1000, 600, 0)]
+    [InlineData(2000, 0, 1000, 600, 600)]
+    [InlineData(-50, 0, 1000, 600, 0)]
+    public void EntryVerticalOffsetKeepsTheRelativeHeightAndClampsOutsideTheDesktop(
+        int cursorY, int top, int height, int receiverHeight, int expected)
+    {
+        Assert.Equal(expected, EdgeSwitchTracker.EntryVerticalOffset(cursorY, top, height, receiverHeight));
+    }
+
+    [Fact]
+    public void EntryVerticalOffsetRejectsUnusableReceiverHeights()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            EdgeSwitchTracker.EntryVerticalOffset(0, 0, 1000, EdgeSwitchTracker.MinimumReceiverHeight - 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            EdgeSwitchTracker.EntryVerticalOffset(0, 0, 1000, EdgeSwitchTracker.MaximumReceiverHeight + 1));
     }
 
     [Fact]

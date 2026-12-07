@@ -36,6 +36,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private int _pendingGeneration;
     private int _selectedEdge = (int)InputEdge.Left;
     private int _autoEdge = 1;
+    private int _receiverHeight = EdgeSwitchTracker.DefaultReceiverHeight;
     private long _gatedRawEvents;
     private int _localOperations;
     private int _disposed;
@@ -64,6 +65,14 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     // In automatic mode this is the edge used last, which Ctrl+Alt+F9 reuses.
     public InputEdge SelectedEdge => (InputEdge)Volatile.Read(ref _selectedEdge);
     public bool AutoEdge => Volatile.Read(ref _autoEdge) != 0;
+    public int ReceiverHeight => Volatile.Read(ref _receiverHeight);
+
+    public void SetReceiverHeight(int counts)
+    {
+        if (counts is < EdgeSwitchTracker.MinimumReceiverHeight or > EdgeSwitchTracker.MaximumReceiverHeight)
+            throw new ProbeFailure($"ipad-height 須為 {EdgeSwitchTracker.MinimumReceiverHeight} 到 {EdgeSwitchTracker.MaximumReceiverHeight} 的整數。");
+        Volatile.Write(ref _receiverHeight, counts);
+    }
 
     public void SetEdge(InputEdge? edge)
     {
@@ -582,6 +591,15 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 var relay = new InputRelay(activeTarget, ReceiverState.Ready, _ => Post(RestoreLocal));
                 var (positionX, positionY) = EdgeSwitchTracker.EntryPositioning(entryEdge);
                 relay.TryPositionAtEdge(positionX, positionY);
+                int virtualTop = NativeInput.GetSystemMetrics(77);
+                int virtualHeight = NativeInput.GetSystemMetrics(79);
+                if (virtualHeight > 0)
+                {
+                    int offset = EdgeSwitchTracker.EntryVerticalOffset(
+                        _savedCursor.Y, virtualTop, virtualHeight, ReceiverHeight);
+                    if (offset > 0)
+                        relay.TryPositionAtEdge(0, offset);
+                }
                 Volatile.Write(ref _relay, relay);
                 _observing = Task.Run(() => ObserveRelayAsync(relay, activeTarget));
                 target = null;

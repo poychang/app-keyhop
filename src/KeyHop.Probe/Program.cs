@@ -258,11 +258,20 @@ internal static class Program
                         bridge.SetEdge(edge);
                         Console.WriteLine($"切換邊緣已固定為：{DescribeEdge(edge)}。");
                         break;
+                    case ["ipad-height"] when bridge is not null:
+                        Console.WriteLine($"進入 iPad 時的垂直定位高度：{bridge.ReceiverHeight} 計數（預設 {EdgeSwitchTracker.DefaultReceiverHeight}；僅為估計值，需依實際落點調整）。");
+                        break;
+                    case ["ipad-height", var heightText] when bridge is not null:
+                        if (!int.TryParse(heightText, out int heightCounts))
+                            throw new ProbeFailure($"ipad-height 用法：ipad-height 或 ipad-height <計數>；計數須為 {EdgeSwitchTracker.MinimumReceiverHeight} 到 {EdgeSwitchTracker.MaximumReceiverHeight} 的整數。");
+                        bridge.SetReceiverHeight(heightCounts);
+                        Console.WriteLine($"進入 iPad 時的垂直定位高度已設為 {heightCounts} 計數（本次執行有效）。");
+                        break;
                     case ["edge", ..]:
                         throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge auto 左右自動偵測（預設）；edge <left|right> 固定單一邊緣。設定只套用於目前橋接程序。");
                     default:
                         bridge?.ReturnLocal();
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、ipad-height [計數]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -429,6 +438,7 @@ internal static class Program
               edge              查看目前切換邊緣（bridge）
               edge auto         左右兩側自動偵測（bridge，預設）
               edge <方向>       固定 left 或 right（bridge，本次執行有效）
+              ipad-height [N]   查看或設定進入 iPad 時垂直定位的高度計數（bridge，預設 600，本次執行有效）
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下

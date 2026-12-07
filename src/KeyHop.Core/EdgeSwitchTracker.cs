@@ -31,13 +31,31 @@ public sealed class EdgeSwitchTracker
     // Large enough to cross the whole iPad screen from the opposite edge; the receiver clamps the excess at its screen edge.
     public const int EntryPositioningDistance = 127 * 40;
 
-    // The receiver cursor is placed on the edge opposite the one used to leave Windows.
+    // The receiver cursor is placed on the edge opposite the one used to leave Windows, and at its top
+    // so a vertical offset can then be applied from a known position.
     public static (int X, int Y) EntryPositioning(InputEdge enteredEdge) => enteredEdge switch
     {
-        InputEdge.Left => (EntryPositioningDistance, 0),
-        InputEdge.Right => (-EntryPositioningDistance, 0),
+        InputEdge.Left => (EntryPositioningDistance, -EntryPositioningDistance),
+        InputEdge.Right => (-EntryPositioningDistance, -EntryPositioningDistance),
         _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
     };
+
+    // The receiver screen size cannot be queried, so this is the HID count span that approximates its height.
+    public const int DefaultReceiverHeight = 600;
+    public const int MinimumReceiverHeight = 100;
+    public const int MaximumReceiverHeight = 5000;
+
+    // Maps where the cursor was on the Windows desktop (top..top+height) to a downward offset from the receiver's top.
+    public static int EntryVerticalOffset(int cursorY, int top, int height, int receiverHeight)
+    {
+        ValidateDimensions(1, height);
+        ArgumentOutOfRangeException.ThrowIfLessThan(receiverHeight, MinimumReceiverHeight);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(receiverHeight, MaximumReceiverHeight);
+        if (height == 1)
+            return receiverHeight / 2;
+        double fraction = Math.Clamp((cursorY - (double)top) / (height - 1), 0.0, 1.0);
+        return (int)Math.Round(fraction * receiverHeight);
+    }
 
     // Another tool may park the cursor a pixel or two short of the physical edge.
     public const int EdgeTolerance = 2;
