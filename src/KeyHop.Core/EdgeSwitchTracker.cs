@@ -28,7 +28,8 @@ public sealed class EdgeSwitchTracker
     private InputEdge _remoteExitEdge;
     private bool _remote;
 
-    public const int EntryPositioningDistance = 127 * 12;
+    // Large enough to cross the whole iPad screen from the opposite edge; the receiver clamps the excess at its screen edge.
+    public const int EntryPositioningDistance = 127 * 40;
 
     // The receiver cursor is placed on the edge opposite the one used to leave Windows.
     public static (int X, int Y) EntryPositioning(InputEdge enteredEdge) => enteredEdge switch
