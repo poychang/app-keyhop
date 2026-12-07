@@ -1,0 +1,73 @@
+<Page
+    x:Class="KeyHop.App.Pages.ActivityPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:m="using:KeyHop.App.Models"
+    NavigationCacheMode="Required">
+    <Grid Margin="32,12,32,24" RowSpacing="12" MaxWidth="1100">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="活動記錄" Style="{StaticResource PageTitleStyle}" />
+            <TextBlock
+                Text="只保存在記憶體，關閉 KeyHop 後即清除；內容不含鍵盤、滑鼠輸入或座標軌跡。"
+                TextWrapping="Wrap"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+            <Button Click="OnCopyClick" AutomationProperties.Name="複製記錄">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE8C8;" FontSize="14" />
+                    <TextBlock Text="複製" />
+                </StackPanel>
+            </Button>
+            <Button Click="OnClearClick" AutomationProperties.Name="清除記錄">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                    <TextBlock Text="清除" />
+                </StackPanel>
+            </Button>
+            <Button Click="OnDiagnosticsClick" AutomationProperties.Name="加入邊緣診斷">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE9D9;" FontSize="14" />
+                    <TextBlock Text="邊緣診斷" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
+        <Border Grid.Row="2" Style="{StaticResource CardStyle}" Padding="4">
+            <ListView
+                x:Name="LogList"
+                ItemsSource="{x:Bind Model.Log.Lines}"
+                SelectionMode="None"
+                AutomationProperties.Name="活動記錄清單">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="m:LogLine">
+                        <Grid ColumnSpacing="12" Padding="4,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{x:Bind Time}" FontFamily="Consolas" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock
+                                Grid.Column="1"
+                                Text="{x:Bind Text}"
+                                TextWrapping="Wrap"
+                                IsTextSelectionEnabled="True"
+                                Visibility="{x:Bind IsNormal}" />
+                            <TextBlock
+                                Grid.Column="1"
+                                Text="{x:Bind Text}"
+                                TextWrapping="Wrap"
+                                IsTextSelectionEnabled="True"
+                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                Visibility="{x:Bind IsError}" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </Border>
+    </Grid>
+</Page>

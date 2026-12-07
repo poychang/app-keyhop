@@ -1,0 +1,71 @@
+<Page
+    x:Class="KeyHop.App.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    NavigationCacheMode="Required">
+    <ScrollViewer>
+        <StackPanel MaxWidth="{StaticResource PageMaxWidth}" Margin="32,12,32,32" Spacing="12" HorizontalAlignment="Stretch">
+            <TextBlock Text="設定" Style="{StaticResource PageTitleStyle}" />
+            <TextBlock Text="變更會立即套用並儲存在你的個人設定目錄；不影響授權。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,0,8" />
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="進入 iPad 的邊緣" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="多螢幕時，左側與右側指整個桌面的最左與最右。自動判斷會依你推出的方向選擇。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <RadioButtons x:Name="EdgeChoice" MaxColumns="3" SelectionChanged="OnEdgeChanged" AutomationProperties.Name="進入 iPad 的邊緣">
+                        <x:String>自動判斷</x:String>
+                        <x:String>僅左側</x:String>
+                        <x:String>僅右側</x:String>
+                    </RadioButtons>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="進入位置" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="「對應位置」會把 iPad 游標放在與 Windows 相同的相對高度；「不定位」則直接從 iPad 目前的游標位置開始。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <RadioButtons x:Name="EntryChoice" MaxColumns="2" SelectionChanged="OnEntryChanged" AutomationProperties.Name="進入位置">
+                        <x:String>對應位置（建議）</x:String>
+                        <x:String>不定位</x:String>
+                    </RadioButtons>
+                    <NumberBox
+                        x:Name="HeightBox"
+                        Header="iPad 高度（計數）"
+                        Minimum="100"
+                        Maximum="5000"
+                        SmallChange="50"
+                        LargeChange="200"
+                        SpinButtonPlacementMode="Inline"
+                        ValidationMode="InvalidInputOverwritten"
+                        Width="220"
+                        HorizontalAlignment="Left"
+                        ValueChanged="OnHeightChanged"
+                        AutomationProperties.Name="iPad 高度計數" />
+                    <TextBlock Text="這是以滑鼠計數估計的垂直範圍。若進入位置偏高或偏低，可微調此值。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="快捷鍵" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="全域快捷鍵固定使用 Ctrl+Alt 加一個功能鍵。兩者不可相同；若被其他程式佔用，KeyHop 會保留原本的快捷鍵並告知。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="16">
+                        <ComboBox x:Name="ToggleBox" Header="切換 Windows ↔ iPad" Width="220" SelectionChanged="OnShortcutChanged" AutomationProperties.Name="切換快捷鍵" />
+                        <ComboBox x:Name="ReturnBox" Header="立即返回 Windows" Width="220" SelectionChanged="OnShortcutChanged" AutomationProperties.Name="返回快捷鍵" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="外觀" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <RadioButtons x:Name="ThemeChoice" MaxColumns="3" SelectionChanged="OnThemeChanged" AutomationProperties.Name="佈景主題">
+                        <x:String>跟隨系統</x:String>
+                        <x:String>淺色</x:String>
+                        <x:String>深色</x:String>
+                    </RadioButtons>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

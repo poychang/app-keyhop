@@ -1,0 +1,103 @@
+<Page
+    x:Class="KeyHop.App.Pages.PairingPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:m="using:KeyHop.App.Models"
+    NavigationCacheMode="Required">
+    <ScrollViewer>
+        <StackPanel MaxWidth="{StaticResource PageMaxWidth}" Margin="32,12,32,32" Spacing="16" HorizontalAlignment="Stretch">
+            <TextBlock Text="配對" Style="{StaticResource PageTitleStyle}" />
+
+            <InfoBar
+                Severity="Informational"
+                IsClosable="False"
+                IsOpen="{x:Bind Model.PairingNeedsService, Mode=OneWay}"
+                Title="KeyHop 尚未啟用"
+                Message="請先到「狀態」頁啟用，iPad 才找得到這台電腦。你仍可重新整理，查看 Windows 已配對的接收端。" />
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="在 iPad 上配對" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock TextWrapping="Wrap" Text="1. 啟用 KeyHop 後，在 iPad 打開「設定 > 藍牙」。" />
+                    <TextBlock TextWrapping="Wrap" Text="2. 在「其他裝置」點選這台電腦的名稱，兩端都確認配對提示。" />
+                    <TextBlock TextWrapping="Wrap" Text="3. 回到這裡按「重新整理」，等鍵盤與滑鼠都顯示「已連線」。" />
+                    <TextBlock TextWrapping="Wrap" Text="4. 核對清單中是你手上的那台 iPad，再按「授權」。授權只在本次執行有效，除非你選擇記住。"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="接收端" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <ProgressRing Width="20" Height="20" IsActive="{x:Bind Model.Busy, Mode=OneWay}" AutomationProperties.Name="處理中" />
+                    <Button Click="OnRefreshClick" IsEnabled="{x:Bind Model.IsIdle, Mode=OneWay}" AutomationProperties.Name="重新整理接收端清單">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                            <TextBlock Text="重新整理" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <TextBlock
+                Visibility="{x:Bind Model.ShowReceiverHint, Mode=OneWay}"
+                Text="{x:Bind Model.ReceiverHint, Mode=OneWay}"
+                TextWrapping="Wrap"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+            <ItemsControl ItemsSource="{x:Bind Model.Receivers}" IsTabStop="False">
+                <ItemsControl.ItemContainerTransitions>
+                    <TransitionCollection />
+                </ItemsControl.ItemContainerTransitions>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:ReceiverRow">
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,8" AutomationProperties.Name="{x:Bind Automation}">
+                            <Grid RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <StackPanel Spacing="4">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE702;" FontSize="16" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                        <Border CornerRadius="10" Padding="8,1" Background="{ThemeResource SystemFillColorSuccessBackgroundBrush}" Visibility="{x:Bind Authorized}">
+                                            <TextBlock Text="已授權" FontSize="12" Foreground="{ThemeResource SystemFillColorSuccessBrush}" />
+                                        </Border>
+                                        <Border CornerRadius="10" Padding="8,1" Background="{ThemeResource SystemFillColorAttentionBackgroundBrush}" Visibility="{x:Bind Remembered}">
+                                            <TextBlock Text="已記住" FontSize="12" Foreground="{ThemeResource SystemFillColorAttentionBrush}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="{x:Bind Summary}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button Content="授權" Style="{StaticResource AccentButtonStyle}" Tag="{x:Bind}" Click="OnAuthorizeClick"
+                                            Visibility="{x:Bind CanAuthorize}" AutomationProperties.Name="授權此接收端" />
+                                    <Button Content="記住" Tag="{x:Bind}" Click="OnRememberClick"
+                                            Visibility="{x:Bind CanRemember}" AutomationProperties.Name="記住此接收端" />
+                                    <Button Content="忘記" Tag="{x:Bind}" Click="OnForgetClick"
+                                            Visibility="{x:Bind CanForget}" AutomationProperties.Name="忘記此接收端" />
+                                </StackPanel>
+                                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{x:Bind Warning}" Visibility="{x:Bind HasWarning}"
+                                           TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <TextBlock
+                TextWrapping="Wrap"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="「記住」只是方便下次辨識同一台 iPad，絕不會自動授權；每次重新啟動仍須由你確認。「忘記」只清除 KeyHop 的記錄，不會移除 Windows 的藍牙配對。" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

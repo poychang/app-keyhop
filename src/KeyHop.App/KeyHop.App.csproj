@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>x64</Platforms>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <CsWinRTAotOptimizerEnabled>true</CsWinRTAotOptimizerEnabled>
+    <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <AssemblyName>KeyHop</AssemblyName>
+    <RootNamespace>KeyHop.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\KeyHop.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Keep SDK 10.0.400 usable without its vulnerable 10.0.11 AOT runtime. -->
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.15" />
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler">
+      <ILCompilerPackVersion Condition="'%(TargetFramework)' == 'net10.0'">10.0.15</ILCompilerPackVersion>
+    </KnownILCompilerPack>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="..\KeyHop.Core\KeyHop.Core.csproj" />
+    <ProjectReference Include="..\KeyHop.Platform\KeyHop.Platform.csproj" />
+  </ItemGroup>
+</Project>

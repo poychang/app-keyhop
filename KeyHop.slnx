@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/KeyHop.App/KeyHop.App.csproj">
+      <Platform Project="x64" />
+    </Project>
     <Project Path="src/KeyHop.Core/KeyHop.Core.csproj" />
     <Project Path="src/KeyHop.Platform/KeyHop.Platform.csproj" />
     <Project Path="src/KeyHop.Probe/KeyHop.Probe.csproj" />

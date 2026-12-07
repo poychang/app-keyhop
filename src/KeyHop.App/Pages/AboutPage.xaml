@@ -1,0 +1,40 @@
+<Page
+    x:Class="KeyHop.App.Pages.AboutPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel MaxWidth="{StaticResource PageMaxWidth}" Margin="32,12,32,32" Spacing="16" HorizontalAlignment="Stretch">
+            <TextBlock Text="關於" Style="{StaticResource PageTitleStyle}" />
+
+            <Border Style="{StaticResource CardStyle}" Padding="24">
+                <StackPanel Orientation="Horizontal" Spacing="20">
+                    <Image Source="ms-appx:///Assets/KeyHop.png" Width="72" Height="72" AutomationProperties.AccessibilityView="Raw" />
+                    <StackPanel VerticalAlignment="Center" Spacing="4">
+                        <TextBlock Text="KeyHop" Style="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Text="用一組 Windows 鍵盤與滑鼠，跳到 iPad 上操作。" TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="運作方式" Style="{StaticResource SectionTitleStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock TextWrapping="Wrap" Text="• Windows 透過內建藍牙假裝成一組藍牙 LE 鍵盤與滑鼠，iPad 把它當成一般的外接裝置。" />
+                    <TextBlock TextWrapping="Wrap" Text="• 輸入預設留在 Windows；只有你把滑鼠推出邊緣或按快捷鍵時才會轉送到 iPad，並可隨時用快捷鍵返回。" />
+                    <TextBlock TextWrapping="Wrap" Text="• 授權每次都由你手動確認，「記住」只協助辨識同一台 iPad。" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="隱私與限制" Style="{StaticResource SectionTitleStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock TextWrapping="Wrap" Text="• 不記錄鍵盤或滑鼠內容與座標軌跡；活動記錄只存在記憶體。" />
+                    <TextBlock TextWrapping="Wrap" Text="• 只使用電腦內建藍牙，不變更藍牙無線電、不修改 Windows 設定，也不會自動開機啟動或自動更新。" />
+                    <TextBlock TextWrapping="Wrap" Text="• 不提供剪貼簿或檔案傳輸；這些請使用 Apple 與 Windows 原本的機制。" />
+                    <TextBlock TextWrapping="Wrap" Text="• 關閉視窗時，若 KeyHop 正在執行會縮到系統匣；從系統匣選單選「結束」才會完全結束。" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>
