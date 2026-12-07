@@ -187,6 +187,22 @@ public sealed class InputRelay
         return added;
     }
 
+    public bool TryPositionAtEdge(int x, int y)
+    {
+        bool added;
+        lock (_gate)
+        {
+            if (_handoff.Destination != InputDestination.Receiver)
+                return false;
+            added = _buffer.TryAddJump(x, y, _clock.GetTimestamp());
+            if (added)
+                SignalSender();
+        }
+        if (!added)
+            Stop(InputStopReason.Backpressure);
+        return added;
+    }
+
     private void SignalSender()
     {
         if (_signal.CurrentCount == 0)
@@ -225,8 +241,10 @@ public sealed class InputRelay
                     continue;
                 }
                 TimeSpan queueDuration = _clock.GetElapsedTime(timestamp);
-                RecordDuration(_queueHistogram, DurationBucketLimits, ref _queueTicks, ref _maximumQueueTicks, queueDuration);
-                if (queueDuration > MaximumQueueAge)
+                if (!report.Positioning)
+                    RecordDuration(_queueHistogram, DurationBucketLimits, ref _queueTicks, ref _maximumQueueTicks, queueDuration);
+                // A positioning jump is deliberately many reports long, so it is paced by the transport instead.
+                if (!report.Positioning && queueDuration > MaximumQueueAge)
                 {
                     Stop(InputStopReason.Backpressure);
                     break;

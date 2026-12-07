@@ -547,6 +547,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 Volatile.Write(ref _target, activeTarget);
                 Interlocked.Exchange(ref _ignoredHorizontalWheel, 0);
                 var relay = new InputRelay(activeTarget, ReceiverState.Ready, _ => Post(RestoreLocal));
+                var (positionX, positionY) = EdgeSwitchTracker.EntryPositioning(entryEdge);
+                relay.TryPositionAtEdge(positionX, positionY);
                 Volatile.Write(ref _relay, relay);
                 _observing = Task.Run(() => ObserveRelayAsync(relay, activeTarget));
                 target = null;

@@ -102,6 +102,19 @@ public sealed class EdgeSwitchTrackerTests
         Assert.True(tracker.ObserveRemote(EdgeSwitchTracker.RequiredPushDistance, 0));
     }
 
+    [Theory]
+    [InlineData(InputEdge.Left, 1, 0)]
+    [InlineData(InputEdge.Right, -1, 0)]
+    [InlineData(InputEdge.Top, 0, 1)]
+    [InlineData(InputEdge.Bottom, 0, -1)]
+    public void EntryPositioningMovesReceiverCursorToTheOppositeEdge(InputEdge entered, int signX, int signY)
+    {
+        var (x, y) = EdgeSwitchTracker.EntryPositioning(entered);
+
+        Assert.Equal(signX * EdgeSwitchTracker.EntryPositioningDistance, x);
+        Assert.Equal(signY * EdgeSwitchTracker.EntryPositioningDistance, y);
+    }
+
     [Fact]
     public void RemoteReturnToleratesSidewaysJitterButNotInwardMovement()
     {

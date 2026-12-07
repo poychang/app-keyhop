@@ -6,7 +6,7 @@ public enum InputReportKind
     Mouse
 }
 
-public readonly record struct InputReport(InputReportKind Kind, byte[] Data);
+public readonly record struct InputReport(InputReportKind Kind, byte[] Data, bool Positioning = false);
 
 public sealed class InputReportBuffer
 {
@@ -53,6 +53,15 @@ public sealed class InputReportBuffer
         return true;
     }
 
+    // A positioning jump is never merged with later movement, so user motion cannot cancel it.
+    public bool TryAddJump(int x, int y, long timestamp)
+    {
+        if (!InRange(x) || !InRange(y) || (x == 0 && y == 0) || _reports.Count == Capacity)
+            return false;
+        _reports.AddLast(new PendingReport(timestamp) { X = x, Y = y, Buttons = _buttons, Jump = true });
+        return true;
+    }
+
     public bool TryRead(out InputReport report, out long timestamp)
     {
         if (_reports.First is not { Value: var pending })
@@ -72,7 +81,7 @@ public sealed class InputReportBuffer
             int x = Math.Clamp(pending.X, -127, 127);
             int y = Math.Clamp(pending.Y, -127, 127);
             int wheel = Math.Clamp(pending.Wheel, -127, 127);
-            report = new(InputReportKind.Mouse, HidReports.Mouse(x, y, wheel, pending.Buttons));
+            report = new(InputReportKind.Mouse, HidReports.Mouse(x, y, wheel, pending.Buttons), pending.Jump);
             pending.X -= x;
             pending.Y -= y;
             pending.Wheel -= wheel;
@@ -99,5 +108,6 @@ public sealed class InputReportBuffer
         public int Wheel { get; set; }
         public byte Buttons { get; init; }
         public bool Moving { get; init; }
+        public bool Jump { get; init; }
     }
 }

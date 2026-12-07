@@ -231,6 +231,50 @@ public sealed class InputRelayTests
         Assert.Equal(40, metrics.MaximumMovementIntervalMilliseconds);
     }
 
+    [Fact]
+    public async Task PositioningJumpIsSplitAndNotMergedWithLaterMovement()
+    {
+        var clock = new Clock();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new Transport { Send = token => gate.Task.WaitAsync(token) };
+        var relay = new InputRelay(transport, ReceiverState.Ready, _ => { }, clock);
+
+        Assert.True(relay.TryPositionAtEdge(200, 0));
+        Assert.True(relay.TryMouse(-5, 0, 0, 0));
+        await transport.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        gate.SetResult();
+        while (relay.IsActive && transport.Sent.Count < 3)
+            await Task.Delay(5);
+
+        Assert.True(relay.IsActive);
+        Assert.Equal(HidReports.Mouse(127, 0), transport.Sent[0].Data);
+        Assert.Equal(HidReports.Mouse(73, 0), transport.Sent[1].Data);
+        Assert.Equal(HidReports.Mouse(-5, 0), transport.Sent[2].Data);
+
+        relay.Stop(InputStopReason.ForceReturn);
+        await relay.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task PositioningJumpIsNotDiscardedAsStale()
+    {
+        var clock = new Clock();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new Transport { Send = token => gate.Task.WaitAsync(token) };
+        var relay = new InputRelay(transport, ReceiverState.Ready, _ => { }, clock);
+
+        Assert.True(relay.TryPositionAtEdge(254, 0));
+        await transport.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        clock.Advance();
+        gate.SetResult();
+        while (relay.IsActive && transport.Sent.Count < 2)
+            await Task.Delay(5);
+
+        Assert.True(relay.IsActive);
+        relay.Stop(InputStopReason.ForceReturn);
+        await relay.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
     private sealed class Clock : TimeProvider
     {
         private long _timestamp;

@@ -24,6 +24,18 @@ public sealed class EdgeSwitchTracker
     private InputEdge _remoteExitEdge;
     private bool _remote;
 
+    public const int EntryPositioningDistance = 127 * 12;
+
+    // The receiver cursor is placed on the edge opposite the one used to leave Windows.
+    public static (int X, int Y) EntryPositioning(InputEdge enteredEdge) => enteredEdge switch
+    {
+        InputEdge.Left => (EntryPositioningDistance, 0),
+        InputEdge.Right => (-EntryPositioningDistance, 0),
+        InputEdge.Top => (0, EntryPositioningDistance),
+        InputEdge.Bottom => (0, -EntryPositioningDistance),
+        _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
+    };
+
     public bool ObserveLocal(int deltaX, int deltaY, int cursorX, int cursorY,
         int width, int height, InputEdge edge)
     {
