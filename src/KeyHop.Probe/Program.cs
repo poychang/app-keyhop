@@ -27,7 +27,7 @@ internal static class Program
             return 2;
         }
 
-        Console.WriteLine($"KeyHop 第四階段：邊緣切換與安全交還 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
+        Console.WriteLine($"KeyHop 第五階段：連線狀態與復原 | Native AOT：{(!RuntimeFeature.IsDynamicCodeSupported ? "是" : "否")}");
         Console.WriteLine(bridgeMode
             ? "輸入目的地：Windows。橋接模式已明確啟用；仍須授權接收端並由邊緣推出或按 Ctrl+Alt+F9，才會轉送實體輸入。"
             : "輸入目的地：Windows。此模式不會攔截實體鍵盤或滑鼠輸入。");
@@ -92,6 +92,16 @@ internal static class Program
             Console.WriteLine("完成配對後再執行 receivers；只授權手上正在測試的 iPad。");
             await using WindowsInputBridge? bridge = bridgeMode
                 ? await WindowsInputBridge.StartAsync(peripheral, cancellation.Token) : null;
+            await using var monitor = bridge is null ? null
+                : new ConnectionMonitor(peripheral, bridge, () => LoadRemembered(store));
+            if (bridge is not null)
+            {
+                // Handlers run on the input thread; hand off so cancellation and Bluetooth never block it.
+                bridge.QuitRequested += () => _ = Task.Run(cancellation.Cancel);
+                bridge.AuthorizeRequested += () => _ = Task.Run(
+                    () => AuthorizeFromTrayAsync(peripheral, bridge, store, cancellation.Token));
+                Console.WriteLine("系統匣圖示已啟用：顯示輸入目的地與接收端狀態；點選圖示可授權已重新連線的已記住 iPad，或結束 KeyHop。");
+            }
             await CommandLoopAsync(peripheral, store, bridge, cancellation.Token);
             return 0;
         }
@@ -143,6 +153,35 @@ internal static class Program
             throw new ProbeFailure($"無法移除接收端記錄（HRESULT 0x{ex.HResult:X8}）。請檢查個人設定目錄的寫入權限。");
         }
         Console.WriteLine("目前使用者沒有已記住的接收端。Windows 系統配對保持不變。");
+    }
+
+    private static async Task AuthorizeFromTrayAsync(GattHidPeripheral peripheral, WindowsInputBridge bridge,
+        RememberedReceiver store, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var inputOperation = await bridge.PauseAsync();
+            byte[] remembered = LoadRemembered(store)
+                ?? throw new ProbeFailure("尚未記住接收端。請先在主控台用 receivers、authorize 核對並授權，再執行 remember。");
+            await peripheral.AuthorizeRememberedAsync(remembered, cancellationToken);
+            bridge.UpdateStatus(null, new("已授權 iPad。輸入仍在 Windows，由邊緣推出或 Ctrl+Alt+F9 才會切換。", false));
+        }
+        catch (ProbeFailure exception)
+        {
+            Console.Error.WriteLine($"錯誤：{exception.Message}");
+            bridge.UpdateStatus(null, new($"無法授權：{exception.Message}", true));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (OperationCanceledException)
+        {
+            peripheral.Forget();
+            Console.Error.WriteLine("錯誤：藍牙操作逾時。請先重新確認接收端狀態，再進行授權。");
+        }
+        catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
+        {
+            peripheral.Forget();
+            ProbeErrors.WritePlatformFailure("接收端授權", exception);
+        }
     }
 
     private static string DescribeEdge(WindowsInputBridge bridge) => bridge.AutoEdge
@@ -397,7 +436,7 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            KeyHop（鍵躍）－第四階段：邊緣切換與安全交還
+            KeyHop（鍵躍）－第五階段：連線狀態與復原
 
               KeyHop.Probe.exe check
                   只讀取藍牙能力、硬體識別線索與廣播原則；不廣播、不變更設定。

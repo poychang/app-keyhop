@@ -21,6 +21,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _batteryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _advertisingLock = new();
+    private readonly SemaphoreSlim _authorizeGate = new(1, 1);
     private readonly AdvertisementLifecycle _hidAdvertising = new();
     private readonly AdvertisementLifecycle _batteryAdvertising = new();
     private List<ReceiverCandidate> _listed = [];
@@ -237,7 +238,40 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     {
         if (number < 1 || number > _listed.Count)
             throw new ProbeFailure("請選擇最近一次 receivers 清單中的編號。");
-        var candidate = _listed[number - 1];
+        await AuthorizeCandidateAsync(_listed[number - 1], remembered, cancellationToken);
+    }
+
+    // The caller must have asked for this explicitly; a remembered match only finds the candidate.
+    public async Task AuthorizeRememberedAsync(byte[] remembered, CancellationToken cancellationToken)
+    {
+        var matches = RememberedReady(await GetReceiversAsync(cancellationToken), remembered);
+        if (matches.Count != 1)
+            throw new ProbeFailure("找不到唯一已重新連線的已記住接收端。請在 iPad 確認藍牙連線，或改用 receivers、authorize 核對。");
+        await AuthorizeCandidateAsync(matches[0], remembered, cancellationToken);
+    }
+
+    public async Task<bool> IsRememberedReceiverReadyAsync(byte[] remembered, CancellationToken cancellationToken) =>
+        RememberedReady(await GetReceiversAsync(cancellationToken), remembered).Count == 1;
+
+    private static List<ReceiverCandidate> RememberedReady(IEnumerable<ReceiverCandidate> candidates, byte[] remembered) =>
+        candidates.Where(c => c.Paired && c.Keyboard && c.Mouse && RememberedReceiver.Matches(remembered, c.Id)).ToList();
+
+    private async Task AuthorizeCandidateAsync(ReceiverCandidate candidate, byte[]? remembered, CancellationToken cancellationToken)
+    {
+        if (!_authorizeGate.Wait(0))
+            throw new ProbeFailure("另一個授權作業正在進行，請稍候再試。");
+        try
+        {
+            await AuthorizeCoreAsync(candidate, remembered, cancellationToken);
+        }
+        finally
+        {
+            _authorizeGate.Release();
+        }
+    }
+
+    private async Task AuthorizeCoreAsync(ReceiverCandidate candidate, byte[]? remembered, CancellationToken cancellationToken)
+    {
         if (Volatile.Read(ref _authorizedId) is not null)
         {
             bool released = await ReleaseAsync();
@@ -262,7 +296,8 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             Forget();
             throw new ProbeFailure("授權要求鍵盤與滑鼠報告通道都連至同一個已配對接收端，且兩個通道都已連線、未暫停。");
         }
-        Console.WriteLine($"已授權（僅限此次程序）：{candidate.Name}。輸入目的地仍是 Windows；測試須手動輸入指令。");
+        Console.WriteLine($"已授權（僅限此次程序）：{candidate.Name}。輸入目的地仍是 Windows；須由邊緣推出、Ctrl+Alt+F9 或測試指令才會轉送。");
+        StateChanged?.Invoke();
     }
 
     public async Task RememberAsync(RememberedReceiver store, CancellationToken cancellationToken)
@@ -286,6 +321,8 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
 
     public bool HasAuthorization => Volatile.Read(ref _authorizedId) is not null;
     public event Action? InputUnavailable;
+    // Wakes the status monitor; handlers must be cheap and non-blocking.
+    public event Action? StateChanged;
 
     public async Task<InputTarget> OpenInputTargetAsync(CancellationToken cancellationToken)
     {
@@ -442,6 +479,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         Volatile.Write(ref _keyboardValue, HidReports.Keyboard());
         Volatile.Write(ref _mouseValue, HidReports.Mouse());
         Console.WriteLine("已清除授權。輸入目的地：Windows。Windows 藍牙配對保持不變。");
+        StateChanged?.Invoke();
     }
 
     public async ValueTask DisposeAsync()
@@ -519,6 +557,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     private void AdvertisementChanged(GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
         bool isHid = sender == _provider;
+        StateChanged?.Invoke();
         if (isHid && (args.Status != GattServiceProviderAdvertisementStatus.Started || args.Error != BluetoothError.Success))
             InputUnavailable?.Invoke();
         string service = isHid ? "鍵鼠（HID）" : "電量（Battery）";
@@ -608,6 +647,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                 Console.Error.WriteLine("警告：報告訂閱已中斷，可能無法向遠端傳送放開報告；本機輸入仍留在 Windows。");
             }
             Console.WriteLine("HID 訂閱已變更。請用 receivers 或 status 檢查已配對的目標裝置。");
+            StateChanged?.Invoke();
         }
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))
         {

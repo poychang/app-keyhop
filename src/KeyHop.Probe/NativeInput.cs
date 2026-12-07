@@ -107,6 +107,36 @@ internal static unsafe partial class NativeInput
 
     internal static Win32Exception Error(string operation) => new(Marshal.GetLastPInvokeError(), operation);
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct IconInfo
+    {
+        public int IsIcon;
+        public uint HotspotX;
+        public uint HotspotY;
+        public nint Mask;
+        public nint Color;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NotifyIconData
+    {
+        public uint Size;
+        public nint Window;
+        public uint Id;
+        public uint Flags;
+        public uint CallbackMessage;
+        public nint Icon;
+        public fixed char Tip[128];
+        public uint State;
+        public uint StateMask;
+        public fixed char Info[256];
+        public uint Version;
+        public fixed char InfoTitle[64];
+        public uint InfoFlags;
+        public Guid Item;
+        public nint BalloonIcon;
+    }
+
     internal static bool IsDefaultInputDesktop()
     {
         nint desktop = OpenInputDesktop(0, 0, 1);
@@ -150,6 +180,39 @@ internal static unsafe partial class NativeInput
 
     [LibraryImport("user32.dll")]
     internal static partial nint SetCursor(nint cursor);
+
+    [LibraryImport("shell32.dll", EntryPoint = "Shell_NotifyIconW")]
+    internal static partial int ShellNotifyIcon(uint message, in NotifyIconData data);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial nint CreateIconIndirect(in IconInfo info);
+
+    [LibraryImport("user32.dll")]
+    internal static partial int DestroyIcon(nint icon);
+
+    [LibraryImport("gdi32.dll", SetLastError = true)]
+    internal static partial nint CreateBitmap(int width, int height, uint planes, uint bitsPerPixel, void* bits);
+
+    [LibraryImport("gdi32.dll")]
+    internal static partial int DeleteObject(nint handle);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial nint CreatePopupMenu();
+
+    [LibraryImport("user32.dll")]
+    internal static partial int DestroyMenu(nint menu);
+
+    [LibraryImport("user32.dll", EntryPoint = "AppendMenuW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    internal static partial int AppendMenu(nint menu, uint flags, nuint id, string? text);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial int TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint window, nint rect);
+
+    [LibraryImport("user32.dll")]
+    internal static partial int SetForegroundWindow(nint window);
+
+    [LibraryImport("user32.dll", EntryPoint = "RegisterWindowMessageW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    internal static partial uint RegisterWindowMessage(string name);
 
     [LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
     internal static partial nint DefWindowProc(nint window, uint message, nuint wParam, nint lParam);

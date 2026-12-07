@@ -7,7 +7,7 @@ namespace KeyHop.Probe;
 internal sealed class WindowsInputBridge : IAsyncDisposable
 {
     private const string WindowClassName = "KeyHop.InputBridge";
-    private const uint BeginEntry = 0x8001, EntryReady = 0x8002, RestoreLocal = 0x8003, Close = 0x0010;
+    private const uint BeginEntry = 0x8001, EntryReady = 0x8002, RestoreLocal = 0x8003, TrayUpdate = 0x8010, Close = 0x0010;
     private const int SurfaceRadius = 32;
     private static WindowsInputBridge? _current;
     private readonly GattHidPeripheral? _peripheral;
@@ -52,6 +52,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private NativeInput.Point? _pendingEntryCursor;
     private InputEdge _activeEntryEdge;
     private int _snapToEntryEdge;
+    private TrayIcon? _tray;
+    private readonly object _trayGate = new();
+    private ConnectionSummary _traySummary = ConnectionSummary.Create(
+        new(true, false, false, ReceiverState.AwaitingAuthorization, false, false));
+    private StatusNotice? _trayNotice;
+    private uint _taskbarCreated;
+    private bool _trayAddedAtStart;
 
     private WindowsInputBridge(GattHidPeripheral? peripheral, bool verifyOnly)
     {
@@ -66,6 +73,26 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     public InputEdge SelectedEdge => (InputEdge)Volatile.Read(ref _selectedEdge);
     public bool AutoEdge => Volatile.Read(ref _autoEdge) != 0;
     public int ReceiverHeight => Volatile.Read(ref _receiverHeight);
+
+    // Raised on the input thread or a pool thread; handlers must return quickly and never block.
+    public event Action? AuthorizeRequested;
+    public event Action? QuitRequested;
+    public event Action? StateChanged;
+
+    public void UpdateStatus(ConnectionSummary? summary, StatusNotice? notice = null)
+    {
+        lock (_trayGate)
+        {
+            if (summary is not null)
+                _traySummary = summary;
+            if (notice is not null)
+                _trayNotice = notice;
+        }
+        // Tray refreshes are cosmetic: a failed post must not disable the input bridge the way Post does.
+        nint window = Volatile.Read(ref _window);
+        if (window != 0)
+            _ = NativeInput.PostMessage(window, TrayUpdate, 0, 0);
+    }
 
     public void SetReceiverHeight(int counts)
     {
@@ -115,7 +142,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         await bridge.StartCoreAsync(cancellationToken);
         await bridge._finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
         await bridge.VerifyMouseRoutingAsync(cancellationToken);
-        Console.WriteLine("Win32 隱藏視窗、隱藏捲動捕捉層、訊息迴圈與合成滑鼠／側鍵／滾輪轉送驗證成功。未安裝 Hook、註冊快捷鍵、顯示視窗、移動游標或啟動藍牙。");
+        Console.WriteLine(bridge._trayAddedAtStart
+            ? "Win32 隱藏視窗、隱藏捲動捕捉層、系統匣圖示（已加入並移除）、訊息迴圈與合成滑鼠／側鍵／滾輪轉送驗證成功。未安裝 Hook、註冊快捷鍵、顯示視窗、移動游標或啟動藍牙。"
+            : "Win32 隱藏視窗、隱藏捲動捕捉層、訊息迴圈與合成滑鼠／側鍵／滾輪轉送驗證成功；系統匣圖示資源已建立，但此工作階段找不到通知區，圖示未加入。未安裝 Hook、註冊快捷鍵、顯示視窗、移動游標或啟動藍牙。");
     }
 
     private async Task VerifyMouseRoutingAsync(CancellationToken cancellationToken)
@@ -353,6 +382,14 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 throw NativeInput.Error("設定捲動捕捉層透明度");
             if (_verifyOnly && NativeInput.SetWindowPos(_surface, -1, 0, 0, 2 * SurfaceRadius, 2 * SurfaceRadius, 0x0010) == 0)
                 throw NativeInput.Error("配置隱藏的捲動捕捉層");
+            _taskbarCreated = NativeInput.RegisterWindowMessage("TaskbarCreated");
+            ConnectionSummary initial;
+            lock (_trayGate)
+                initial = _traySummary;
+            _tray = TrayIcon.Create(_window, initial);
+            _trayAddedAtStart = _tray.Added;
+            if (!_tray.Added && !_verifyOnly)
+                _ = Task.Run(() => Console.Error.WriteLine("警告：目前找不到工作列通知區，系統匣圖示尚未顯示；Explorer 重新啟動後會自動重試。輸入橋接不受影響。"));
 
             if (!_verifyOnly && !_stopping)
             {
@@ -429,6 +466,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             CheckCleanup(_surface == 0 || NativeInput.DestroyWindow(_surface) != 0, "移除捲動捕捉層");
             _surface = 0;
             _surfaceShown = false;
+            try { _tray?.Dispose(); }
+            catch (Exception exception) { RecordFailure(exception); }
+            _tray = null;
             CheckCleanup(_window == 0 || NativeInput.DestroyWindow(_window) != 0, "移除輸入視窗");
             Volatile.Write(ref _window, 0);
             CheckCleanup(!registered || NativeInput.UnregisterClass(WindowClassName, module) != 0, "移除輸入視窗類別");
@@ -601,6 +641,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                         relay.TryPositionAtEdge(0, offset);
                 }
                 Volatile.Write(ref _relay, relay);
+                StateChanged?.Invoke();
                 _observing = Task.Run(() => ObserveRelayAsync(relay, activeTarget));
                 target = null;
             }
@@ -631,6 +672,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 _ => "報告傳送失敗"
             };
             Console.WriteLine($"實體輸入目的地：Windows（{reason}）。不會自動切回接收端。");
+            StateChanged?.Invoke();
+            if (stopped is not (InputStopReason.Returned or InputStopReason.ForceReturn or InputStopReason.Stopped))
+                UpdateStatus(null, new($"已回到 Windows：{reason}。不會自動切回 iPad。", true));
             await relay.Completion;
             var metrics = relay.Metrics;
             double burstPercent = metrics.MovementIntervals == 0 ? 0 : 100.0 * metrics.BurstMovementIntervals / metrics.MovementIntervals;
@@ -726,11 +770,44 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         finally { RestoreCursor(); }
     }
 
+    private void TrayAction(Action action)
+    {
+        try { action(); }
+        catch (Exception exception)
+        {
+            _ = Task.Run(() => Console.Error.WriteLine($"警告：系統匣操作失敗（HRESULT 0x{exception.HResult:X8}）。輸入橋接不受影響。"));
+        }
+    }
+
     private nint HandleWindow(nint window, uint message, nuint wParam, nint lParam)
     {
         Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
+        if (message == _taskbarCreated && message != 0)
+        {
+            TrayAction(() => _tray?.Restore());
+            return 0;
+        }
         switch (message)
         {
+            case TrayUpdate:
+                ConnectionSummary summary;
+                StatusNotice? notice;
+                lock (_trayGate)
+                {
+                    summary = _traySummary;
+                    notice = _trayNotice;
+                    _trayNotice = null;
+                }
+                TrayAction(() => _tray?.Update(summary, notice));
+                return 0;
+            case TrayIcon.Callback when lParam is 0x202 or 0x205 && !IsRemote:
+                int command = 0;
+                TrayAction(() => command = _tray?.ShowMenu() ?? 0);
+                if (command == TrayIcon.AuthorizeCommand)
+                    AuthorizeRequested?.Invoke();
+                else if (command == TrayIcon.QuitCommand)
+                    QuitRequested?.Invoke();
+                return 0;
             case BeginEntry: StartEntry(unchecked((int)wParam)); return 0;
             case EntryReady: CompleteEntry(); return 0;
             case RestoreLocal:
