@@ -745,10 +745,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         if (bytesRead < sizeof(NativeInput.RawInput) || rawInput.Header.Size < sizeof(NativeInput.RawInput))
             throw new ProbeFailure("滑鼠原始輸入大小或類型不符。");
         if ((rawInput.Mouse.Flags & 1) != 0)
-        {
-            _edgeSwitch.ResetLocalPush();
             return;
-        }
         if (NativeInput.GetPhysicalCursorPos(out var cursor) == 0)
             throw NativeInput.Error("讀取邊緣切換游標");
         int width = NativeInput.GetSystemMetrics(0);
