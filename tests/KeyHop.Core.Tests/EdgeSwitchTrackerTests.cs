@@ -197,6 +197,18 @@ public sealed class EdgeSwitchTrackerTests
     [Theory]
     [InlineData(InputEdge.Left, 1)]
     [InlineData(InputEdge.Right, -1)]
+    public void CornerEntryStartsAtTheTopCornerThenNudgesLeftUpRightDownByOneCount(InputEdge entered, int side)
+    {
+        const int D = EdgeSwitchTracker.EntryPositioningDistance;
+
+        Assert.Equal(
+            [(side * D, -D), (-1, 0), (0, -1), (1, 0), (0, 1)],
+            EdgeSwitchTracker.CornerEntryPath(entered));
+    }
+
+    [Theory]
+    [InlineData(InputEdge.Left, 1)]
+    [InlineData(InputEdge.Right, -1)]
     public void EntryPathNeverClampsVerticallyOrReturnsToTheSideAtACorner(InputEdge entered, int side)
     {
         const int D = EdgeSwitchTracker.EntryPositioningDistance;

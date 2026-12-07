@@ -6,6 +6,14 @@ public enum InputEdge
     Right
 }
 
+public enum EntryPlacement
+{
+    // Always start at the top corner of the entry side.
+    Corner,
+    // Map the Windows cursor's vertical position onto the receiver.
+    Relative
+}
+
 // Aggregates only: counts, the desktop bounds, and the smallest cursor distance to the selected edge.
 public readonly record struct EdgeDiagnostics(
     long RawEvents, long OutwardEvents, long OutwardEdgeEvents, long CursorJumps, long Entries,
@@ -42,6 +50,19 @@ public sealed class EdgeSwitchTracker
         ArgumentOutOfRangeException.ThrowIfLessThan(receiverHeight, MinimumReceiverHeight);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(receiverHeight, MaximumReceiverHeight);
         return Math.Max(MinimumCornerClearance, receiverHeight / 2);
+    }
+
+    // Starts every entry at the top corner of the entry side, then nudges the cursor left, up, right and down by
+    // one count each so it leaves the clamped corner state before the user's own relative movement begins.
+    public static IReadOnlyList<(int X, int Y)> CornerEntryPath(InputEdge enteredEdge)
+    {
+        int side = enteredEdge switch
+        {
+            InputEdge.Left => EntryPositioningDistance,
+            InputEdge.Right => -EntryPositioningDistance,
+            _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
+        };
+        return [(side, -EntryPositioningDistance), (-1, 0), (0, -1), (1, 0), (0, 1)];
     }
 
     // Ordered, unmerged receiver cursor jumps. The cursor is clamped to the entry side, moved toward the

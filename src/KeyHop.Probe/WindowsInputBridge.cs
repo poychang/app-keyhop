@@ -37,6 +37,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private int _selectedEdge = (int)InputEdge.Left;
     private int _autoEdge = 1;
     private int _receiverHeight = EdgeSwitchTracker.DefaultReceiverHeight;
+    private int _entryPlacement = (int)EntryPlacement.Corner;
     private long _gatedRawEvents;
     private int _localOperations;
     private int _disposed;
@@ -73,6 +74,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     public InputEdge SelectedEdge => (InputEdge)Volatile.Read(ref _selectedEdge);
     public bool AutoEdge => Volatile.Read(ref _autoEdge) != 0;
     public int ReceiverHeight => Volatile.Read(ref _receiverHeight);
+    public EntryPlacement EntryPlacementMode => (EntryPlacement)Volatile.Read(ref _entryPlacement);
+
+    public void SetEntryPlacement(EntryPlacement placement) => Volatile.Write(ref _entryPlacement, (int)placement);
 
     // Raised on the input thread or a pool thread; handlers must return quickly and never block.
     public event Action? AuthorizeRequested;
@@ -634,7 +638,10 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 int offset = virtualHeight > 0
                     ? EdgeSwitchTracker.EntryVerticalOffset(_savedCursor.Y, virtualTop, virtualHeight, ReceiverHeight)
                     : 0;
-                foreach (var (positionX, positionY) in EdgeSwitchTracker.EntryPath(entryEdge, offset, ReceiverHeight))
+                var path = EntryPlacementMode == EntryPlacement.Corner
+                    ? EdgeSwitchTracker.CornerEntryPath(entryEdge)
+                    : EdgeSwitchTracker.EntryPath(entryEdge, offset, ReceiverHeight);
+                foreach (var (positionX, positionY) in path)
                 {
                     if (!relay.TryPositionAtEdge(positionX, positionY))
                         break;

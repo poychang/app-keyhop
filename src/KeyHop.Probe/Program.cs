@@ -184,6 +184,10 @@ internal static class Program
         }
     }
 
+    private static string DescribeEntry(EntryPlacement placement) => placement == EntryPlacement.Corner
+        ? "上方角落（左側進入時為右上角，右側進入時為左上角），並做 1 計數的左、上、右、下微動"
+        : "依 Windows 游標的垂直位置";
+
     private static string DescribeEdge(WindowsInputBridge bridge) => bridge.AutoEdge
         ? $"自動（左右兩側皆可；Ctrl+Alt+F9 使用{DescribeEdge(bridge.SelectedEdge)}）"
         : DescribeEdge(bridge.SelectedEdge);
@@ -306,11 +310,24 @@ internal static class Program
                         bridge.SetReceiverHeight(heightCounts);
                         Console.WriteLine($"進入 iPad 時的垂直定位高度已設為 {heightCounts} 計數（本次執行有效）。");
                         break;
+                    case ["ipad-entry"] when bridge is not null:
+                        Console.WriteLine($"進入 iPad 的起點模式：{DescribeEntry(bridge.EntryPlacementMode)}（corner＝一律從上方角落開始；relative＝依 Windows 游標的垂直位置）。");
+                        break;
+                    case ["ipad-entry", var placementText] when bridge is not null:
+                        EntryPlacement placement = placementText.ToLowerInvariant() switch
+                        {
+                            "corner" => EntryPlacement.Corner,
+                            "relative" => EntryPlacement.Relative,
+                            _ => throw new ProbeFailure("ipad-entry 用法：ipad-entry 查看；ipad-entry corner 一律從上方角落開始（預設）；ipad-entry relative 依垂直位置進入。")
+                        };
+                        bridge.SetEntryPlacement(placement);
+                        Console.WriteLine($"進入 iPad 的起點模式已設為：{DescribeEntry(placement)}（本次執行有效）。");
+                        break;
                     case ["edge", ..]:
                         throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge auto 左右自動偵測（預設）；edge <left|right> 固定單一邊緣。設定只套用於目前橋接程序。");
                     default:
                         bridge?.ReturnLocal();
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、ipad-height [計數]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、ipad-height [計數]、ipad-entry [corner|relative]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -477,7 +494,8 @@ internal static class Program
               edge              查看目前切換邊緣（bridge）
               edge auto         左右兩側自動偵測（bridge，預設）
               edge <方向>       固定 left 或 right（bridge，本次執行有效）
-              ipad-height [N]   查看或設定進入 iPad 時垂直定位的高度計數（bridge，預設 600，本次執行有效）
+              ipad-height [N]   查看或設定進入 iPad 時垂直定位的高度計數（bridge，預設 600，本次執行有效；relative 模式使用）
+              ipad-entry [模式] 查看或設定進入 iPad 的起點：corner（預設，一律從上方角落開始）或 relative（依垂直位置）
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下
