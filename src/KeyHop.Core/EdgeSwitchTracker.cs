@@ -31,19 +31,39 @@ public sealed class EdgeSwitchTracker
     // Large enough to cross the whole iPad screen from the opposite edge; the receiver clamps the excess at its screen edge.
     public const int EntryPositioningDistance = 127 * 40;
 
-    // The receiver cursor is placed on the edge opposite the one used to leave Windows, and at its top
-    // so a vertical offset can then be applied from a known position.
-    public static (int X, int Y) EntryPositioning(InputEdge enteredEdge) => enteredEdge switch
+    // Counts to step away from the side edge before the cursor is sent to the top, so it never visits a
+    // screen corner (iPadOS hot corners open Notification Center, Control Center and Quick Note).
+    // The resulting distance depends on iPadOS pointer acceleration and is an estimate.
+    public const int CornerClearance = 160;
+
+    // Ordered, unmerged receiver cursor jumps. The cursor is clamped to the entry side, moved inward,
+    // sent to the top and moved down to the requested offset, and only then returned to the entry side,
+    // so neither a vertical nor a horizontal clamp ever happens at a corner.
+    public static IReadOnlyList<(int X, int Y)> EntryPath(InputEdge enteredEdge, int verticalOffset)
     {
-        InputEdge.Left => (EntryPositioningDistance, -EntryPositioningDistance),
-        InputEdge.Right => (-EntryPositioningDistance, -EntryPositioningDistance),
-        _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
-    };
+        ArgumentOutOfRangeException.ThrowIfNegative(verticalOffset);
+        int side = enteredEdge switch
+        {
+            InputEdge.Left => EntryPositioningDistance,
+            InputEdge.Right => -EntryPositioningDistance,
+            _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
+        };
+        int inward = side > 0 ? -CornerClearance : CornerClearance;
+        List<(int X, int Y)> path = [(side, 0), (inward, 0), (0, -EntryPositioningDistance)];
+        if (verticalOffset > 0)
+            path.Add((0, verticalOffset));
+        path.Add((side, 0));
+        return path;
+    }
 
     // The receiver screen size cannot be queried, so this is the HID count span that approximates its height.
     public const int DefaultReceiverHeight = 600;
     public const int MinimumReceiverHeight = 100;
     public const int MaximumReceiverHeight = 5000;
+
+    // The mapped position keeps this fraction of the receiver height clear of the top and bottom edges so the
+    // cursor does not land in a corner.
+    public const double VerticalMargin = 0.1;
 
     // Maps where the cursor was on the Windows desktop (top..top+height) to a downward offset from the receiver's top.
     public static int EntryVerticalOffset(int cursorY, int top, int height, int receiverHeight)
@@ -53,7 +73,7 @@ public sealed class EdgeSwitchTracker
         ArgumentOutOfRangeException.ThrowIfGreaterThan(receiverHeight, MaximumReceiverHeight);
         if (height == 1)
             return receiverHeight / 2;
-        double fraction = Math.Clamp((cursorY - (double)top) / (height - 1), 0.0, 1.0);
+        double fraction = Math.Clamp((cursorY - (double)top) / (height - 1), VerticalMargin, 1.0 - VerticalMargin);
         return (int)Math.Round(fraction * receiverHeight);
     }
 

@@ -195,24 +195,33 @@ public sealed class EdgeSwitchTrackerTests
     }
 
     [Theory]
-    [InlineData(InputEdge.Left, 1, -1)]
-    [InlineData(InputEdge.Right, -1, -1)]
-    public void EntryPositioningMovesReceiverCursorToTheOppositeEdgeAtItsTop(InputEdge entered, int signX, int signY)
+    [InlineData(InputEdge.Left, 1)]
+    [InlineData(InputEdge.Right, -1)]
+    public void EntryPathNeverClampsVerticallyOrReturnsToTheSideAtACorner(InputEdge entered, int side)
     {
-        var (x, y) = EdgeSwitchTracker.EntryPositioning(entered);
+        const int D = EdgeSwitchTracker.EntryPositioningDistance;
+        var path = EdgeSwitchTracker.EntryPath(entered, 300);
 
-        Assert.Equal(signX * EdgeSwitchTracker.EntryPositioningDistance, x);
-        Assert.Equal(signY * EdgeSwitchTracker.EntryPositioningDistance, y);
+        Assert.Equal(
+            [(side * D, 0), (-side * EdgeSwitchTracker.CornerClearance, 0), (0, -D), (0, 300), (side * D, 0)],
+            path);
+    }
+
+    [Fact]
+    public void EntryPathOmitsTheDownwardStepWithoutAnOffsetAndRejectsNegativeOffsets()
+    {
+        Assert.Equal(4, EdgeSwitchTracker.EntryPath(InputEdge.Left, 0).Count);
+        Assert.Throws<ArgumentOutOfRangeException>(() => EdgeSwitchTracker.EntryPath(InputEdge.Left, -1));
     }
 
     [Theory]
-    [InlineData(0, 0, 1000, 600, 0)]
-    [InlineData(999, 0, 1000, 600, 600)]
+    [InlineData(0, 0, 1000, 600, 60)]
+    [InlineData(999, 0, 1000, 600, 540)]
     [InlineData(500, 0, 1001, 600, 300)]
-    [InlineData(-300, -300, 1000, 600, 0)]
-    [InlineData(2000, 0, 1000, 600, 600)]
-    [InlineData(-50, 0, 1000, 600, 0)]
-    public void EntryVerticalOffsetKeepsTheRelativeHeightAndClampsOutsideTheDesktop(
+    [InlineData(-300, -300, 1000, 600, 60)]
+    [InlineData(2000, 0, 1000, 600, 540)]
+    [InlineData(-50, 0, 1000, 600, 60)]
+    public void EntryVerticalOffsetKeepsTheRelativeHeightWithinTheCornerMargins(
         int cursorY, int top, int height, int receiverHeight, int expected)
     {
         Assert.Equal(expected, EdgeSwitchTracker.EntryVerticalOffset(cursorY, top, height, receiverHeight));
