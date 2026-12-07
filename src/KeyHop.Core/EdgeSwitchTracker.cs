@@ -54,6 +54,7 @@ public sealed class EdgeSwitchTracker
     private int _virtualLeft;
     private int _virtualRight;
     private int _lastCursorX = int.MinValue;
+    private InputEdge? _autoEdge;
 
     public EdgeDiagnostics Diagnostics => new(
         Interlocked.Read(ref _rawEvents), Interlocked.Read(ref _outwardEvents),
@@ -62,6 +63,23 @@ public sealed class EdgeSwitchTracker
         Interlocked.Read(ref _lateralResets),
         Volatile.Read(ref _closestDistance) is var closest && closest != int.MaxValue ? closest : null,
         Volatile.Read(ref _virtualLeft), Volatile.Read(ref _virtualRight));
+
+    // Watches both outermost edges and reports which one the user pushed through.
+    public InputEdge? ObserveLocalAuto(int deltaX, int deltaY, int cursorX, int cursorY, int left, int right)
+    {
+        if (right <= left)
+            throw new ArgumentOutOfRangeException(nameof(right));
+        // The cursor position decides the edge so inward moves at an edge still reset that edge's push.
+        InputEdge edge = cursorX <= left + EdgeTolerance ? InputEdge.Left
+            : cursorX >= right - 1 - EdgeTolerance ? InputEdge.Right
+            : deltaX < 0 ? InputEdge.Left : InputEdge.Right;
+        if (_autoEdge != edge)
+        {
+            ResetLocalPush();
+            _autoEdge = edge;
+        }
+        return ObserveLocal(deltaX, deltaY, cursorX, cursorY, left, right, edge) ? edge : null;
+    }
 
     // left/right bound the whole virtual desktop, so on several monitors they are the outermost edges.
     public bool ObserveLocal(int deltaX, int deltaY, int cursorX, int cursorY,

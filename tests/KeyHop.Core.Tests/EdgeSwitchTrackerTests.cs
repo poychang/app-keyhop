@@ -95,6 +95,39 @@ public sealed class EdgeSwitchTrackerTests
         Assert.True(tracker.ObserveLocal(-1, 0, 0, 50, 0, 100, InputEdge.Left));
     }
 
+    [Fact]
+    public void AutoModeEntersThroughWhicheverOutermostEdgeIsPushed()
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        Assert.Null(tracker.ObserveLocalAuto(-47, 0, 0, 50, 0, 100));
+        Assert.Equal(InputEdge.Left, tracker.ObserveLocalAuto(-1, 0, 0, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(47, 0, 99, 50, 0, 100));
+        Assert.Equal(InputEdge.Right, tracker.ObserveLocalAuto(1, 0, 99, 50, 0, 100));
+    }
+
+    [Fact]
+    public void AutoModeDoesNotCarryAPushAcrossEdgesOrIntoTheDesktopInterior()
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        Assert.Null(tracker.ObserveLocalAuto(-47, 0, 0, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(1, 0, 99, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(-47, 0, 0, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(5, 0, 50, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(-1, 0, 0, 50, 0, 100));
+    }
+
+    [Fact]
+    public void AutoModeInwardMoveAtAnEdgeResetsThatEdgesPush()
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        Assert.Null(tracker.ObserveLocalAuto(-47, 0, 0, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(1, 0, 0, 50, 0, 100));
+        Assert.Null(tracker.ObserveLocalAuto(-1, 0, 0, 50, 0, 100));
+    }
+
     [Theory]
     [InlineData(InputEdge.Left, 0, 50, -10, 0, 0, 1)]
     [InlineData(InputEdge.Right, 99, 50, 10, 0, 0, -1)]

@@ -35,6 +35,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private int _generation;
     private int _pendingGeneration;
     private int _selectedEdge = (int)InputEdge.Left;
+    private int _autoEdge = 1;
     private long _gatedRawEvents;
     private int _localOperations;
     private int _disposed;
@@ -60,15 +61,19 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 
     public bool IsRemote => Volatile.Read(ref _relay)?.IsActive == true;
     public bool IsAvailable => !_stopping && !_hookFailed;
+    // In automatic mode this is the edge used last, which Ctrl+Alt+F9 reuses.
     public InputEdge SelectedEdge => (InputEdge)Volatile.Read(ref _selectedEdge);
+    public bool AutoEdge => Volatile.Read(ref _autoEdge) != 0;
 
-    public void SetEdge(InputEdge edge)
+    public void SetEdge(InputEdge? edge)
     {
-        if (edge is not (InputEdge.Left or InputEdge.Right))
+        if (edge is { } value && value is not (InputEdge.Left or InputEdge.Right))
             throw new ArgumentOutOfRangeException(nameof(edge));
         if (IsRemote)
             throw new ProbeFailure("請先返回 Windows，再變更切換邊緣。");
-        Interlocked.Exchange(ref _selectedEdge, (int)edge);
+        if (edge is { } fixedEdge)
+            Interlocked.Exchange(ref _selectedEdge, (int)fixedEdge);
+        Volatile.Write(ref _autoEdge, edge is null ? 1 : 0);
         _edgeSwitch.ResetLocalPush();
         _edgeSwitch.ResetDiagnostics();
         Interlocked.Exchange(ref _gatedRawEvents, 0);
@@ -77,11 +82,12 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     public string EdgeDiagnostics()
     {
         var d = _edgeSwitch.Diagnostics;
-        string side = SelectedEdge == InputEdge.Left ? "左" : "右";
+        string side = AutoEdge ? "左右（自動）" : SelectedEdge == InputEdge.Left ? "左" : "右";
+        string direction = AutoEdge ? "往外" : $"朝{side}";
         string closest = d.ClosestEdgeDistance is { } distance ? $"{distance} 像素" : "無資料";
         return $"邊緣診斷（僅計數與距離，不含座標軌跡）：目前邊緣 {side}；桌面範圍 {d.VirtualLeft}～{d.VirtualRight}；" +
-            $"滑鼠原始事件 {d.RawEvents}、朝{side}移動 {d.OutwardEvents}、其中游標位於邊緣 {d.OutwardEdgeEvents}、" +
-            $"朝{side}推動時距邊緣最近 {closest}、游標跳動 {d.CursorJumps}、" +
+            $"滑鼠原始事件 {d.RawEvents}、{direction}移動 {d.OutwardEvents}、其中游標位於邊緣 {d.OutwardEdgeEvents}、" +
+            $"{direction}推動時距邊緣最近 {closest}、游標跳動 {d.CursorJumps}、" +
             $"邊緣處往回移動而歸零 {d.InwardResets}、沿邊位移超限而歸零 {d.LateralResets}、" +
             $"因按鍵未放開或遠端中略過 {Interlocked.Read(ref _gatedRawEvents)}、成功切換 {d.Entries}。";
     }
@@ -90,7 +96,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     {
         var bridge = new WindowsInputBridge(peripheral, verifyOnly: false);
         await bridge.StartCoreAsync(cancellationToken);
-        Console.WriteLine("第 4 階段邊緣切換已啟用。預設由左側持續推出；Ctrl+Alt+F9 可手動切換，Ctrl+Alt+F10 強制返回。");
+        Console.WriteLine("第 4 階段邊緣切換已啟用。預設自動偵測：從桌面最左或最右側持續推出即進入 iPad；Ctrl+Alt+F9 可手動切換，Ctrl+Alt+F10 強制返回。");
         return bridge;
     }
 
@@ -798,12 +804,24 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         int virtualWidth = NativeInput.GetSystemMetrics(78);
         if (virtualWidth <= 0)
             throw NativeInput.Error("讀取虛擬桌面範圍");
-        InputEdge edge = SelectedEdge;
-        if (!_edgeSwitch.ObserveLocal(rawInput.Mouse.LastX, rawInput.Mouse.LastY,
-                cursor.X, cursor.Y, virtualLeft, virtualLeft + virtualWidth, edge))
+        InputEdge? triggered;
+        if (AutoEdge)
+        {
+            triggered = _edgeSwitch.ObserveLocalAuto(rawInput.Mouse.LastX, rawInput.Mouse.LastY,
+                cursor.X, cursor.Y, virtualLeft, virtualLeft + virtualWidth);
+        }
+        else
+        {
+            InputEdge fixedEdge = SelectedEdge;
+            triggered = _edgeSwitch.ObserveLocal(rawInput.Mouse.LastX, rawInput.Mouse.LastY,
+                cursor.X, cursor.Y, virtualLeft, virtualLeft + virtualWidth, fixedEdge) ? fixedEdge : null;
+        }
+        if (triggered is not { } edge)
             return;
         if (!_capture.RequestEntry(remote: false) || !_capture.TakeEntryRequest())
             return;
+        if (AutoEdge)
+            Interlocked.Exchange(ref _selectedEdge, (int)edge);
         _pendingEntryEdge = edge;
         _pendingEntryCursor = cursor;
         Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));

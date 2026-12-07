@@ -145,6 +145,10 @@ internal static class Program
         Console.WriteLine("目前使用者沒有已記住的接收端。Windows 系統配對保持不變。");
     }
 
+    private static string DescribeEdge(WindowsInputBridge bridge) => bridge.AutoEdge
+        ? $"自動（左右兩側皆可；Ctrl+Alt+F9 使用{DescribeEdge(bridge.SelectedEdge)}）"
+        : DescribeEdge(bridge.SelectedEdge);
+
     private static string DescribeEdge(InputEdge edge) => edge switch
     {
         InputEdge.Left => "左側",
@@ -213,7 +217,7 @@ internal static class Program
                         Console.WriteLine($"本次授權：{(peripheral.HasAuthorization ? "有" : "無")} | 已記住接收端：{(remembered is null ? "無" : "有")} | 實體輸入目的地：{(bridge?.IsRemote == true ? "已授權接收端" : "Windows")}");
                         if (bridge is not null)
                             Console.WriteLine(bridge.IsAvailable
-                                ? $"邊緣切換：{DescribeEdge(bridge.SelectedEdge)}；Ctrl+Alt+F9 手動切換，Ctrl+Alt+F10 強制返回。"
+                                ? $"邊緣切換：{DescribeEdge(bridge)}；Ctrl+Alt+F9 手動切換，Ctrl+Alt+F10 強制返回。"
                                 : "實體橋接已停用；請 quit 後重新啟動。");
                         Console.WriteLine(peripheral.IsBatteryPublished
                             ? "電量服務（Battery）：已發佈（Started）"
@@ -243,18 +247,22 @@ internal static class Program
                         Console.WriteLine("實體輸入目的地：Windows。");
                         break;
                     case ["edge"] when bridge is not null:
-                        Console.WriteLine($"目前切換邊緣：{DescribeEdge(bridge.SelectedEdge)}（多螢幕時為整體桌面的最{(bridge.SelectedEdge == InputEdge.Left ? "左" : "右")}側）。");
+                        Console.WriteLine($"目前切換邊緣：{DescribeEdge(bridge)}（多螢幕時為整體桌面的最左／最右側）。");
                         Console.WriteLine(bridge.EdgeDiagnostics());
+                        break;
+                    case ["edge", var mode] when bridge is not null && mode.Equals("auto", StringComparison.OrdinalIgnoreCase):
+                        bridge.SetEdge(null);
+                        Console.WriteLine($"切換邊緣已設為：{DescribeEdge(bridge)}。");
                         break;
                     case ["edge", var side] when bridge is not null && TryParseEdge(side, out var edge):
                         bridge.SetEdge(edge);
-                        Console.WriteLine($"切換邊緣已設為：{DescribeEdge(edge)}。");
+                        Console.WriteLine($"切換邊緣已固定為：{DescribeEdge(edge)}。");
                         break;
                     case ["edge", ..]:
-                        throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge <left|right> 設定切換邊緣。設定只套用於目前橋接程序。");
+                        throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge auto 左右自動偵測（預設）；edge <left|right> 固定單一邊緣。設定只套用於目前橋接程序。");
                     default:
                         bridge?.ReturnLocal();
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [left|right]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -394,8 +402,8 @@ internal static class Program
                   只啟動 HID 廣播及固定輸入測試，不攔截實體輸入。
               KeyHop.Probe.exe bridge --confirm-built-in --enable-input
                   明確啟用實體鍵鼠橋接；須使用內建藍牙、單一螢幕及互動主控台。
-                  預設由左側持續推出切換、從 iPad 右側持續推回；Ctrl+Alt+F10 強制返回。
-                  Ctrl+Alt+F9 保留為手動切換；互動指令 edge 可選擇左或右切換邊緣。
+                  預設自動偵測：從桌面最左或最右側持續推出即進入 iPad，並從 iPad 對側持續推回；Ctrl+Alt+F10 強制返回。
+                  Ctrl+Alt+F9 保留為手動切換；互動指令 edge 可改為固定單一邊緣（edge left／right）或恢復 edge auto。
               KeyHop.Probe.exe forget
                   移除目前使用者記住的接收端；不開啟藍牙、不解除系統配對。
 
@@ -419,7 +427,8 @@ internal static class Program
               status            查看接收端狀態
               local             立即返回 Windows，然後等待遠端放開報告結束
               edge              查看目前切換邊緣（bridge）
-              edge <方向>       設定 left 或 right（bridge，本次執行有效）
+              edge auto         左右兩側自動偵測（bridge，預設）
+              edge <方向>       固定 left 或 right（bridge，本次執行有效）
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下
