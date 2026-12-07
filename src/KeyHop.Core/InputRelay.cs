@@ -86,6 +86,7 @@ public sealed class InputRelay
     private long _coalescedMouseEvents;
     private long _wheelEvents;
     private long _reportsSent;
+    private long _positioningSentAt;
     private long _queueTicks;
     private long _sendTicks;
     private long _intervalTicks;
@@ -240,10 +241,11 @@ public sealed class InputRelay
                     await _signal.WaitAsync(_stop.Token);
                     continue;
                 }
-                TimeSpan queueDuration = _clock.GetElapsedTime(timestamp);
+                TimeSpan queueDuration = _clock.GetElapsedTime(Math.Max(timestamp, Volatile.Read(ref _positioningSentAt)));
                 if (!report.Positioning)
                     RecordDuration(_queueHistogram, DurationBucketLimits, ref _queueTicks, ref _maximumQueueTicks, queueDuration);
-                // A positioning jump is deliberately many reports long, so it is paced by the transport instead.
+                // A positioning jump is deliberately many reports long, so it is paced by the transport instead,
+                // and movement queued behind it is aged from the moment the jump finished.
                 if (!report.Positioning && queueDuration > MaximumQueueAge)
                 {
                     Stop(InputStopReason.Backpressure);
@@ -259,6 +261,8 @@ public sealed class InputRelay
                     {
                         await _transport.SendAsync(report, linked.Token);
                         Interlocked.Increment(ref _reportsSent);
+                        if (report.Positioning)
+                            Volatile.Write(ref _positioningSentAt, _clock.GetTimestamp());
                     }
                     finally
                     {

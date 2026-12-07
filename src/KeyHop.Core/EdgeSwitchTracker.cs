@@ -8,10 +8,10 @@ public enum InputEdge
 
 public enum EntryPlacement
 {
-    // Always start at the top corner of the entry side.
-    Corner,
-    // Map the Windows cursor's vertical position onto the receiver.
-    Relative
+    // Slide to the entry side and shift vertically from the estimated receiver cursor height.
+    Direct,
+    // Leave the receiver cursor exactly where it was.
+    None
 }
 
 // Aggregates only: counts, the desktop bounds, and the smallest cursor distance to the selected edge.
@@ -36,55 +36,34 @@ public sealed class EdgeSwitchTracker
     private InputEdge _remoteExitEdge;
     private bool _remote;
 
-    // Large enough to cross the whole iPad screen from the opposite edge; the receiver clamps the excess at its screen edge.
-    public const int EntryPositioningDistance = 127 * 40;
+    // Enough to cross the whole iPad screen horizontally (16 reports); the receiver clamps the excess at its edge.
+    public const int EntrySidePush = 127 * 16;
 
-    // Counts to step away from the side edge before the cursor is sent to the top, so it never visits a
-    // screen corner (iPadOS hot corners open Notification Center, Control Center and Quick Note).
-    // The clearance is half the receiver height estimate, which lands mid-screen on 4:3 landscape and portrait
-    // iPads alike; the real distance depends on iPadOS pointer acceleration and is an estimate.
-    public const int MinimumCornerClearance = 160;
-
-    public static int CornerClearance(int receiverHeight)
+    // Moves the receiver cursor to the entry side while keeping its height, then shifts it vertically by the
+    // difference between the wanted and the estimated current height. It never drives the cursor into a top or
+    // bottom edge, so it does not touch iPadOS corner and edge gestures, and it stays short because the user's
+    // own movement waits behind it. The shift is limited to half the receiver height; the estimate is approximate.
+    public static IReadOnlyList<(int X, int Y)> EntryPath(
+        InputEdge enteredEdge, int targetOffset, int? currentOffset, int receiverHeight)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(targetOffset);
         ArgumentOutOfRangeException.ThrowIfLessThan(receiverHeight, MinimumReceiverHeight);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(receiverHeight, MaximumReceiverHeight);
-        return Math.Max(MinimumCornerClearance, receiverHeight / 2);
-    }
-
-    // Starts every entry at the top corner of the entry side, then nudges the cursor left, up, right and down by
-    // one count each so it leaves the clamped corner state before the user's own relative movement begins.
-    public static IReadOnlyList<(int X, int Y)> CornerEntryPath(InputEdge enteredEdge)
-    {
         int side = enteredEdge switch
         {
-            InputEdge.Left => EntryPositioningDistance,
-            InputEdge.Right => -EntryPositioningDistance,
+            InputEdge.Left => EntrySidePush,
+            InputEdge.Right => -EntrySidePush,
             _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
         };
-        return [(side, -EntryPositioningDistance), (-1, 0), (0, -1), (1, 0), (0, 1)];
-    }
-
-    // Ordered, unmerged receiver cursor jumps. The cursor is clamped to the entry side, moved toward the
-    // middle of the screen, sent to the top there and moved down to the requested offset, and only then
-    // returned to the entry side, so neither clamp happens at a corner.
-    public static IReadOnlyList<(int X, int Y)> EntryPath(InputEdge enteredEdge, int verticalOffset, int receiverHeight)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(verticalOffset);
-        int side = enteredEdge switch
-        {
-            InputEdge.Left => EntryPositioningDistance,
-            InputEdge.Right => -EntryPositioningDistance,
-            _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
-        };
-        int clearance = CornerClearance(receiverHeight);
-        int inward = side > 0 ? -clearance : clearance;
-        List<(int X, int Y)> path = [(side, 0), (inward, 0), (0, -EntryPositioningDistance)];
-        if (verticalOffset > 0)
-            path.Add((0, verticalOffset));
-        path.Add((side, 0));
+        int shift = Math.Clamp(targetOffset - (currentOffset ?? receiverHeight / 2), -receiverHeight / 2, receiverHeight / 2);
+        List<(int X, int Y)> path = [(side, 0)];
+        if (shift != 0)
+            path.Add((0, shift));
         return path;
     }
+
+    // Where the receiver cursor probably ended up (0 = top, 1 = bottom), from the last remote session.
+    public double? LastRemoteVerticalFraction { get; private set; }
 
     // The receiver screen size cannot be queried, so this is the HID count span that approximates its height.
     public const int DefaultReceiverHeight = 600;
@@ -275,6 +254,8 @@ public sealed class EdgeSwitchTracker
 
     public void Reset()
     {
+        if (_remote && _remoteHeight > 1)
+            LastRemoteVerticalFraction = (double)_remoteY / (_remoteHeight - 1);
         ResetLocalPush();
         ResetRemotePush();
         _remoteWidth = 0;

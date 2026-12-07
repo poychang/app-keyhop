@@ -184,9 +184,9 @@ internal static class Program
         }
     }
 
-    private static string DescribeEntry(EntryPlacement placement) => placement == EntryPlacement.Corner
-        ? "上方角落（左側進入時為右上角，右側進入時為左上角），並做 1 計數的左、上、右、下微動"
-        : "依 Windows 游標的垂直位置";
+    private static string DescribeEntry(EntryPlacement placement) => placement == EntryPlacement.Direct
+        ? "水平推到進入側，再依估計的垂直位置微調（不碰上下邊緣與角落）"
+        : "不定位（iPad 游標維持原處）";
 
     private static string DescribeEdge(WindowsInputBridge bridge) => bridge.AutoEdge
         ? $"自動（左右兩側皆可；Ctrl+Alt+F9 使用{DescribeEdge(bridge.SelectedEdge)}）"
@@ -311,14 +311,14 @@ internal static class Program
                         Console.WriteLine($"進入 iPad 時的垂直定位高度已設為 {heightCounts} 計數（本次執行有效）。");
                         break;
                     case ["ipad-entry"] when bridge is not null:
-                        Console.WriteLine($"進入 iPad 的起點模式：{DescribeEntry(bridge.EntryPlacementMode)}（corner＝一律從上方角落開始；relative＝依 Windows 游標的垂直位置）。");
+                        Console.WriteLine($"進入 iPad 的起點模式：{DescribeEntry(bridge.EntryPlacementMode)}（direct＝推到進入側並依估計垂直位置微調；none＝完全不定位）。");
                         break;
                     case ["ipad-entry", var placementText] when bridge is not null:
                         EntryPlacement placement = placementText.ToLowerInvariant() switch
                         {
-                            "corner" => EntryPlacement.Corner,
-                            "relative" => EntryPlacement.Relative,
-                            _ => throw new ProbeFailure("ipad-entry 用法：ipad-entry 查看；ipad-entry corner 一律從上方角落開始（預設）；ipad-entry relative 依垂直位置進入。")
+                            "direct" => EntryPlacement.Direct,
+                            "none" => EntryPlacement.None,
+                            _ => throw new ProbeFailure("ipad-entry 用法：ipad-entry 查看；ipad-entry direct 推到進入側並微調垂直位置（預設）；ipad-entry none 完全不定位。")
                         };
                         bridge.SetEntryPlacement(placement);
                         Console.WriteLine($"進入 iPad 的起點模式已設為：{DescribeEntry(placement)}（本次執行有效）。");
@@ -327,7 +327,7 @@ internal static class Program
                         throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge auto 左右自動偵測（預設）；edge <left|right> 固定單一邊緣。設定只套用於目前橋接程序。");
                     default:
                         bridge?.ReturnLocal();
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、ipad-height [計數]、ipad-entry [corner|relative]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [auto|left|right]、ipad-height [計數]、ipad-entry [direct|none]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }

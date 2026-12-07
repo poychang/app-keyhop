@@ -275,6 +275,28 @@ public sealed class InputRelayTests
         await relay.Completion.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
+    [Fact]
+    public async Task MovementQueuedBehindALongPositioningJumpIsNotStaleWhenItFinishes()
+    {
+        var clock = new Clock();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new Transport { Send = token => gate.Task.WaitAsync(token) };
+        var relay = new InputRelay(transport, ReceiverState.Ready, _ => { }, clock);
+
+        Assert.True(relay.TryPositionAtEdge(254, 0));
+        Assert.True(relay.TryMouse(-5, 0, 0, 0));
+        await transport.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        clock.Advance(2000);
+        gate.SetResult();
+        while (relay.IsActive && transport.Sent.Count < 3)
+            await Task.Delay(5);
+
+        Assert.True(relay.IsActive);
+        Assert.Equal(HidReports.Mouse(-5, 0), transport.Sent[2].Data);
+        relay.Stop(InputStopReason.ForceReturn);
+        await relay.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
     private sealed class Clock : TimeProvider
     {
         private long _timestamp;

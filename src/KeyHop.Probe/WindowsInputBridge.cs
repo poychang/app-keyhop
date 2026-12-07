@@ -37,7 +37,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private int _selectedEdge = (int)InputEdge.Left;
     private int _autoEdge = 1;
     private int _receiverHeight = EdgeSwitchTracker.DefaultReceiverHeight;
-    private int _entryPlacement = (int)EntryPlacement.Corner;
+    private int _entryPlacement = (int)EntryPlacement.Direct;
     private long _gatedRawEvents;
     private int _localOperations;
     private int _disposed;
@@ -633,14 +633,19 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 Volatile.Write(ref _target, activeTarget);
                 Interlocked.Exchange(ref _ignoredHorizontalWheel, 0);
                 var relay = new InputRelay(activeTarget, ReceiverState.Ready, _ => Post(RestoreLocal));
-                int virtualTop = NativeInput.GetSystemMetrics(77);
-                int virtualHeight = NativeInput.GetSystemMetrics(79);
-                int offset = virtualHeight > 0
-                    ? EdgeSwitchTracker.EntryVerticalOffset(_savedCursor.Y, virtualTop, virtualHeight, ReceiverHeight)
-                    : 0;
-                var path = EntryPlacementMode == EntryPlacement.Corner
-                    ? EdgeSwitchTracker.CornerEntryPath(entryEdge)
-                    : EdgeSwitchTracker.EntryPath(entryEdge, offset, ReceiverHeight);
+                IReadOnlyList<(int X, int Y)> path = [];
+                if (EntryPlacementMode == EntryPlacement.Direct)
+                {
+                    int virtualTop = NativeInput.GetSystemMetrics(77);
+                    int virtualHeight = NativeInput.GetSystemMetrics(79);
+                    int offset = virtualHeight > 0
+                        ? EdgeSwitchTracker.EntryVerticalOffset(_savedCursor.Y, virtualTop, virtualHeight, ReceiverHeight)
+                        : ReceiverHeight / 2;
+                    int? currentOffset = _edgeSwitch.LastRemoteVerticalFraction is { } fraction
+                        ? (int)Math.Round(fraction * ReceiverHeight)
+                        : null;
+                    path = EdgeSwitchTracker.EntryPath(entryEdge, offset, currentOffset, ReceiverHeight);
+                }
                 foreach (var (positionX, positionY) in path)
                 {
                     if (!relay.TryPositionAtEdge(positionX, positionY))

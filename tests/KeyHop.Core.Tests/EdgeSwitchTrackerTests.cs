@@ -197,42 +197,42 @@ public sealed class EdgeSwitchTrackerTests
     [Theory]
     [InlineData(InputEdge.Left, 1)]
     [InlineData(InputEdge.Right, -1)]
-    public void CornerEntryStartsAtTheTopCornerThenNudgesLeftUpRightDownByOneCount(InputEdge entered, int side)
+    public void EntryPathSlidesToTheSideAndOnlyShiftsVertically(InputEdge entered, int side)
     {
-        const int D = EdgeSwitchTracker.EntryPositioningDistance;
+        const int S = EdgeSwitchTracker.EntrySidePush;
 
-        Assert.Equal(
-            [(side * D, -D), (-1, 0), (0, -1), (1, 0), (0, 1)],
-            EdgeSwitchTracker.CornerEntryPath(entered));
-    }
-
-    [Theory]
-    [InlineData(InputEdge.Left, 1)]
-    [InlineData(InputEdge.Right, -1)]
-    public void EntryPathNeverClampsVerticallyOrReturnsToTheSideAtACorner(InputEdge entered, int side)
-    {
-        const int D = EdgeSwitchTracker.EntryPositioningDistance;
-        var path = EdgeSwitchTracker.EntryPath(entered, 300, 600);
-
-        Assert.Equal(
-            [(side * D, 0), (-side * 300, 0), (0, -D), (0, 300), (side * D, 0)],
-            path);
-    }
-
-    [Theory]
-    [InlineData(100, 160)]
-    [InlineData(600, 300)]
-    [InlineData(5000, 2500)]
-    public void CornerClearanceIsHalfTheReceiverHeightWithAFloor(int receiverHeight, int expected)
-    {
-        Assert.Equal(expected, EdgeSwitchTracker.CornerClearance(receiverHeight));
+        Assert.Equal([(side * S, 0), (0, 150)], EdgeSwitchTracker.EntryPath(entered, 450, 300, 600));
+        Assert.Equal([(side * S, 0), (0, -150)], EdgeSwitchTracker.EntryPath(entered, 150, 300, 600));
     }
 
     [Fact]
-    public void EntryPathOmitsTheDownwardStepWithoutAnOffsetAndRejectsNegativeOffsets()
+    public void EntryPathNeverTouchesTheTopOrBottomEdgeAndLimitsTheShift()
     {
-        Assert.Equal(4, EdgeSwitchTracker.EntryPath(InputEdge.Left, 0, 600).Count);
-        Assert.Throws<ArgumentOutOfRangeException>(() => EdgeSwitchTracker.EntryPath(InputEdge.Left, -1, 600));
+        var path = EdgeSwitchTracker.EntryPath(InputEdge.Left, 540, 60, 600);
+
+        Assert.All(path, step => Assert.InRange(Math.Abs(step.Y), 0, 300));
+        Assert.Equal((0, 300), path[1]);
+    }
+
+    [Fact]
+    public void EntryPathAssumesTheMiddleWhenTheReceiverHeightIsUnknownAndSkipsANoOpShift()
+    {
+        Assert.Single(EdgeSwitchTracker.EntryPath(InputEdge.Right, 300, null, 600));
+        Assert.Equal((0, 60), EdgeSwitchTracker.EntryPath(InputEdge.Right, 360, null, 600)[1]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => EdgeSwitchTracker.EntryPath(InputEdge.Left, -1, null, 600));
+    }
+
+    [Fact]
+    public void LastRemoteVerticalFractionFollowsTheCursorUntilTheRemoteSessionEnds()
+    {
+        var tracker = new EdgeSwitchTracker();
+        Assert.Null(tracker.LastRemoteVerticalFraction);
+
+        tracker.EnterRemote(InputEdge.Left, 101, 101, 50, 20);
+        tracker.ObserveRemote(0, 30);
+        tracker.Reset();
+
+        Assert.Equal(0.5, tracker.LastRemoteVerticalFraction);
     }
 
     [Theory]
