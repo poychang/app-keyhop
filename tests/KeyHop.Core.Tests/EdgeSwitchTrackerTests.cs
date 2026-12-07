@@ -58,8 +58,28 @@ public sealed class EdgeSwitchTrackerTests
 
         Assert.Equal(3, tracker.Diagnostics.RawEvents);
         Assert.Equal(2, tracker.Diagnostics.CursorJumps);
+        Assert.Equal(0, tracker.Diagnostics.ClosestEdgeDistance);
+        Assert.Equal(3840, tracker.Diagnostics.VirtualRight);
         tracker.ResetDiagnostics();
-        Assert.Equal(default, tracker.Diagnostics);
+        Assert.Equal(0, tracker.Diagnostics.RawEvents);
+        Assert.Null(tracker.Diagnostics.ClosestEdgeDistance);
+    }
+
+    [Fact]
+    public void DiagnosticsSeparateInwardAndLateralResetsAtTheEdge()
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        tracker.ObserveLocal(10, 0, 99, 50, 0, 100, InputEdge.Right);
+        tracker.ObserveLocal(-1, 0, 99, 50, 0, 100, InputEdge.Right);
+        tracker.ObserveLocal(10, 100, 99, 50, 0, 100, InputEdge.Right);
+        tracker.ObserveLocal(10, 100, 99, 50, 0, 100, InputEdge.Right);
+        tracker.ObserveLocal(10, 0, 90, 50, 0, 100, InputEdge.Right);
+
+        var d = tracker.Diagnostics;
+        Assert.Equal(1, d.InwardResets);
+        Assert.Equal(1, d.LateralResets);
+        Assert.Equal(0, d.ClosestEdgeDistance);
     }
 
     [Fact]

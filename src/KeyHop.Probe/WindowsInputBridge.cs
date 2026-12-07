@@ -35,6 +35,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private int _generation;
     private int _pendingGeneration;
     private int _selectedEdge = (int)InputEdge.Left;
+    private long _gatedRawEvents;
     private int _localOperations;
     private int _disposed;
     private bool _threadStarted;
@@ -67,13 +68,19 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         Interlocked.Exchange(ref _selectedEdge, (int)edge);
         _edgeSwitch.ResetLocalPush();
         _edgeSwitch.ResetDiagnostics();
+        Interlocked.Exchange(ref _gatedRawEvents, 0);
     }
 
     public string EdgeDiagnostics()
     {
         var d = _edgeSwitch.Diagnostics;
-        return $"邊緣診斷（僅計數，不含座標）：滑鼠原始事件 {d.RawEvents}、朝 {(SelectedEdge == InputEdge.Left ? "左" : "右")} 移動 {d.OutwardEvents}、" +
-            $"其中游標位於邊緣 {d.OutwardEdgeEvents}、游標跳動 {d.CursorJumps}、成功切換 {d.Entries}。";
+        string side = SelectedEdge == InputEdge.Left ? "左" : "右";
+        string closest = d.ClosestEdgeDistance is { } distance ? $"{distance} 像素" : "無資料";
+        return $"邊緣診斷（僅計數與距離，不含座標軌跡）：目前邊緣 {side}；桌面範圍 {d.VirtualLeft}～{d.VirtualRight}；" +
+            $"滑鼠原始事件 {d.RawEvents}、朝{side}移動 {d.OutwardEvents}、其中游標位於邊緣 {d.OutwardEdgeEvents}、" +
+            $"朝{side}推動時距邊緣最近 {closest}、游標跳動 {d.CursorJumps}、" +
+            $"邊緣處往回移動而歸零 {d.InwardResets}、沿邊位移超限而歸零 {d.LateralResets}、" +
+            $"因按鍵未放開或遠端中略過 {Interlocked.Read(ref _gatedRawEvents)}、成功切換 {d.Entries}。";
     }
 
     public static async Task<WindowsInputBridge> StartAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken)
@@ -737,6 +744,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             return;
         if (IsRemote || Volatile.Read(ref _localOperations) != 0 || !_capture.AllReleased)
         {
+            Interlocked.Increment(ref _gatedRawEvents);
             _edgeSwitch.ResetLocalPush();
             return;
         }

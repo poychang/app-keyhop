@@ -6,9 +6,11 @@ public enum InputEdge
     Right
 }
 
-// Counts only; never positions or movement contents.
+// Aggregates only: counts, the desktop bounds, and the smallest cursor distance to the selected edge.
 public readonly record struct EdgeDiagnostics(
-    long RawEvents, long OutwardEvents, long OutwardEdgeEvents, long CursorJumps, long Entries);
+    long RawEvents, long OutwardEvents, long OutwardEdgeEvents, long CursorJumps, long Entries,
+    long InwardResets = 0, long LateralResets = 0, int? ClosestEdgeDistance = null,
+    int VirtualLeft = 0, int VirtualRight = 0);
 
 public sealed class EdgeSwitchTracker
 {
@@ -45,12 +47,20 @@ public sealed class EdgeSwitchTracker
     private long _edgeEvents;
     private long _jumpEvents;
     private long _entries;
+    private long _inwardResets;
+    private long _lateralResets;
+    private int _closestDistance = int.MaxValue;
+    private int _virtualLeft;
+    private int _virtualRight;
     private int _lastCursorX = int.MinValue;
 
     public EdgeDiagnostics Diagnostics => new(
         Interlocked.Read(ref _rawEvents), Interlocked.Read(ref _outwardEvents),
         Interlocked.Read(ref _edgeEvents), Interlocked.Read(ref _jumpEvents),
-        Interlocked.Read(ref _entries));
+        Interlocked.Read(ref _entries), Interlocked.Read(ref _inwardResets),
+        Interlocked.Read(ref _lateralResets),
+        Volatile.Read(ref _closestDistance) is var closest && closest != int.MaxValue ? closest : null,
+        Volatile.Read(ref _virtualLeft), Volatile.Read(ref _virtualRight));
 
     // left/right bound the whole virtual desktop, so on several monitors they are the outermost edges.
     public bool ObserveLocal(int deltaX, int deltaY, int cursorX, int cursorY,
@@ -69,14 +79,21 @@ public sealed class EdgeSwitchTracker
             InputEdge.Right => cursorX >= right - 1 - EdgeTolerance,
             _ => throw new ArgumentOutOfRangeException(nameof(edge))
         };
+        Volatile.Write(ref _virtualLeft, left);
+        Volatile.Write(ref _virtualRight, right);
         if (OutwardDistance(deltaX, edge) > 0)
         {
             Interlocked.Increment(ref _outwardEvents);
             if (atEdge)
                 Interlocked.Increment(ref _edgeEvents);
+            int distance = edge == InputEdge.Left ? cursorX - left : right - 1 - cursorX;
+            if (distance < Volatile.Read(ref _closestDistance))
+                Volatile.Write(ref _closestDistance, distance);
         }
         if (!atEdge || MovesInward(deltaX, edge))
         {
+            if (atEdge)
+                Interlocked.Increment(ref _inwardResets);
             ResetLocalPush();
             return false;
         }
@@ -85,6 +102,7 @@ public sealed class EdgeSwitchTracker
         _localLateralDistance += LateralDistance(deltaY);
         if (_localLateralDistance > MaxLateralDrift)
         {
+            Interlocked.Increment(ref _lateralResets);
             ResetLocalPush();
             return false;
         }
@@ -163,6 +181,9 @@ public sealed class EdgeSwitchTracker
         Interlocked.Exchange(ref _edgeEvents, 0);
         Interlocked.Exchange(ref _jumpEvents, 0);
         Interlocked.Exchange(ref _entries, 0);
+        Interlocked.Exchange(ref _inwardResets, 0);
+        Interlocked.Exchange(ref _lateralResets, 0);
+        Volatile.Write(ref _closestDistance, int.MaxValue);
     }
 
     public void Reset()
