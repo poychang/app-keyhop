@@ -394,7 +394,7 @@ internal static class Program
               KeyHop.Probe.exe bridge --confirm-built-in --enable-input
                   明確啟用實體鍵鼠橋接；須使用內建藍牙、單一螢幕及互動主控台。
                   預設由左側持續推出切換、從 iPad 右側持續推回；Ctrl+Alt+F10 強制返回。
-                  Ctrl+Alt+F9 保留為手動切換；互動指令 edge 可選擇四個切換邊緣。
+                  Ctrl+Alt+F9 保留為手動切換；互動指令 edge 可選擇左或右切換邊緣。
               KeyHop.Probe.exe forget
                   移除目前使用者記住的接收端；不開啟藍牙、不解除系統配對。
 
