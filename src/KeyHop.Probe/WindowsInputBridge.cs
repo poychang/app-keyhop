@@ -634,7 +634,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 int offset = virtualHeight > 0
                     ? EdgeSwitchTracker.EntryVerticalOffset(_savedCursor.Y, virtualTop, virtualHeight, ReceiverHeight)
                     : 0;
-                foreach (var (positionX, positionY) in EdgeSwitchTracker.EntryPath(entryEdge, offset))
+                foreach (var (positionX, positionY) in EdgeSwitchTracker.EntryPath(entryEdge, offset, ReceiverHeight))
                 {
                     if (!relay.TryPositionAtEdge(positionX, positionY))
                         break;

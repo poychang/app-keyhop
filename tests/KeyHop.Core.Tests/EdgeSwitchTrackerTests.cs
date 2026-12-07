@@ -200,18 +200,27 @@ public sealed class EdgeSwitchTrackerTests
     public void EntryPathNeverClampsVerticallyOrReturnsToTheSideAtACorner(InputEdge entered, int side)
     {
         const int D = EdgeSwitchTracker.EntryPositioningDistance;
-        var path = EdgeSwitchTracker.EntryPath(entered, 300);
+        var path = EdgeSwitchTracker.EntryPath(entered, 300, 600);
 
         Assert.Equal(
-            [(side * D, 0), (-side * EdgeSwitchTracker.CornerClearance, 0), (0, -D), (0, 300), (side * D, 0)],
+            [(side * D, 0), (-side * 300, 0), (0, -D), (0, 300), (side * D, 0)],
             path);
+    }
+
+    [Theory]
+    [InlineData(100, 160)]
+    [InlineData(600, 300)]
+    [InlineData(5000, 2500)]
+    public void CornerClearanceIsHalfTheReceiverHeightWithAFloor(int receiverHeight, int expected)
+    {
+        Assert.Equal(expected, EdgeSwitchTracker.CornerClearance(receiverHeight));
     }
 
     [Fact]
     public void EntryPathOmitsTheDownwardStepWithoutAnOffsetAndRejectsNegativeOffsets()
     {
-        Assert.Equal(4, EdgeSwitchTracker.EntryPath(InputEdge.Left, 0).Count);
-        Assert.Throws<ArgumentOutOfRangeException>(() => EdgeSwitchTracker.EntryPath(InputEdge.Left, -1));
+        Assert.Equal(4, EdgeSwitchTracker.EntryPath(InputEdge.Left, 0, 600).Count);
+        Assert.Throws<ArgumentOutOfRangeException>(() => EdgeSwitchTracker.EntryPath(InputEdge.Left, -1, 600));
     }
 
     [Theory]

@@ -33,13 +33,21 @@ public sealed class EdgeSwitchTracker
 
     // Counts to step away from the side edge before the cursor is sent to the top, so it never visits a
     // screen corner (iPadOS hot corners open Notification Center, Control Center and Quick Note).
-    // The resulting distance depends on iPadOS pointer acceleration and is an estimate.
-    public const int CornerClearance = 160;
+    // The clearance is half the receiver height estimate, which lands mid-screen on 4:3 landscape and portrait
+    // iPads alike; the real distance depends on iPadOS pointer acceleration and is an estimate.
+    public const int MinimumCornerClearance = 160;
 
-    // Ordered, unmerged receiver cursor jumps. The cursor is clamped to the entry side, moved inward,
-    // sent to the top and moved down to the requested offset, and only then returned to the entry side,
-    // so neither a vertical nor a horizontal clamp ever happens at a corner.
-    public static IReadOnlyList<(int X, int Y)> EntryPath(InputEdge enteredEdge, int verticalOffset)
+    public static int CornerClearance(int receiverHeight)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(receiverHeight, MinimumReceiverHeight);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(receiverHeight, MaximumReceiverHeight);
+        return Math.Max(MinimumCornerClearance, receiverHeight / 2);
+    }
+
+    // Ordered, unmerged receiver cursor jumps. The cursor is clamped to the entry side, moved toward the
+    // middle of the screen, sent to the top there and moved down to the requested offset, and only then
+    // returned to the entry side, so neither clamp happens at a corner.
+    public static IReadOnlyList<(int X, int Y)> EntryPath(InputEdge enteredEdge, int verticalOffset, int receiverHeight)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(verticalOffset);
         int side = enteredEdge switch
@@ -48,7 +56,8 @@ public sealed class EdgeSwitchTracker
             InputEdge.Right => -EntryPositioningDistance,
             _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
         };
-        int inward = side > 0 ? -CornerClearance : CornerClearance;
+        int clearance = CornerClearance(receiverHeight);
+        int inward = side > 0 ? -clearance : clearance;
         List<(int X, int Y)> path = [(side, 0), (inward, 0), (0, -EntryPositioningDistance)];
         if (verticalOffset > 0)
             path.Add((0, verticalOffset));
