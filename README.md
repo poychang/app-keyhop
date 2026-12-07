@@ -115,6 +115,16 @@
 - 軟體驗證：Release build 0 警告 0 錯誤、146 項硬體無關測試（新增 14 項狀態摘要與通知規則測試）、格式檢查、Native AOT 發佈、原生 `verify-input`（短暫加入並移除系統匣圖示）均通過。
 - **尚未實機驗證：** 圖示顏色與提示文字、氣泡通知、iPad 睡眠或關閉藍牙後的偵測、重新連線後的系統匣授權、選單結束、關閉 Windows 藍牙後的行為（目前只會顯示無法使用並要求重新啟動 KeyHop，沒有自動恢復廣播）、Windows 睡眠喚醒、超出範圍及重啟後重連。KeyHop 仍是主控台程式，關閉主控台即結束；無主控台常駐屬第 6 階段。未完成上述操作前不標記為實機通過。
 
+### 第 6 階段介面與發佈（軟體實作完成，待實機驗收）
+
+- 新增 `src/KeyHop.App`：WinUI 3（Windows App SDK 2.7，未封裝、自包含、Native AOT）系統匣應用程式，Fluent 2 外觀（Mica 背景、自訂標題列），支援淺色／深色／跟隨系統，所有控制項可用鍵盤操作。共用邏輯抽到 `src/KeyHop.Platform`（`KeyHopService`），主控台 `KeyHop.Probe` 仍保留作為診斷與實機驗證工具；兩者不能同時執行橋接（共用 `Local\KeyHop.InputBridge` 互斥鎖）。
+- 頁面：**狀態**（目前輸入目的地、啟用／停止、四步驟設定進度）、**配對**（配對引導、列出 Windows 已配對接收端、授權／記住／忘記，皆有確認對話方塊）、**設定**（切換邊緣：自動／僅左／僅右；進入位置：對應位置／不定位；iPad 高度；切換與返回快捷鍵 Ctrl+Alt+F1–F12；外觀主題；變更立即套用並儲存在 `%LOCALAPPDATA%\KeyHop\settings.json`）、**活動記錄**（僅存在記憶體，不含鍵鼠內容或座標；可複製、清除、加入邊緣診斷）、**關於**。
+- 安全行為維持不變：啟動 App 不會開啟藍牙廣播、安裝 Hook 或註冊快捷鍵，必須按「啟用 KeyHop」並確認；授權仍須手動，「記住」不授予授權；沒有自動啟動、自動更新、剪貼簿或檔案傳輸。服務執行中關閉視窗會縮到系統匣（左鍵開啟、右鍵選單可授權或結束）；服務未啟用時關閉視窗即結束程式。只允許一個執行個體，再次啟動會喚出既有視窗。
+- 發佈：`dotnet publish .\src\KeyHop.App\KeyHop.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\app-win-x64`，執行 `artifacts\app-win-x64\KeyHop.exe`。**發佈形式取捨：** WinUI 3 需要原生 DLL 與資源，所以 App 是資料夾（本機量測 294 個檔案、約 127.5 MB，`KeyHop.exe` 8,344,576 bytes），不是單一 EXE；`KeyHop.Probe.exe` 仍是單一 AOT EXE。若必須單一檔案，需要另行決定。
+- 本機驗證（2026-12-08，工作站，未啟用藍牙）：Release build 0 警告 0 錯誤、171 項硬體無關測試通過、格式檢查通過、App Native AOT 發佈 0 警告。以發佈檔啟動並用 UI 自動化檢查：狀態、配對、設定、活動記錄、關於五頁皆可顯示；「重新整理」在 AOT 下能列出已配對裝置（只讀列舉）；淺色／跟隨系統主題切換與設定存檔正常；服務未啟用時按關閉鈕程式正常結束；「加入邊緣診斷」會寫入記錄。測試時**沒有**按「啟用 KeyHop」、沒有授權任何接收端。
+- 發現並修正的 AOT 問題：綁定 `ItemsSource` 的集合與 view model 若不是 `partial`／未啟用 CsWinRT AOT 最佳化，發佈檔會在載入時以 `0x80070057` 失敗但建置不報錯；現在 csproj 啟用 `CsWinRTAotOptimizerEnabled`、`CsWinRTAotWarningLevel=2` 與 `AllowUnsafeBlocks`，相關類別皆為 `partial`。
+- **尚未實機驗證：** 在另一臺未安裝開發工具的 Windows 電腦上以發佈資料夾完成「配對、邊緣切換、輸入、推回、斷線復原」的完整 iPad 流程（第 6 階段完成條件，目前**未達成**）；按下「啟用」後的 UI 狀態變化、系統匣縮小與喚出、快捷鍵衝突提示、啟用／停止期間的錯誤呈現、High DPI 與多螢幕下的視窗位置、螢幕閱讀器朗讀；關閉 Windows 藍牙後仍不會自動恢復廣播（需停止後重新啟用）；進入位置的垂直落點仍為估計值；其他候選接收端未測。
+
 ### 第 3 階段觸控板兩指捲動修正（2026-12-02）
 
 - 操作者回報：觸控板可順暢移動 iPad 游標，但兩指捲動無法捲動 iPad 頁面；實體滑鼠滾輪正常。
@@ -296,13 +306,13 @@ BLE 連線參數（僅讀取，未調整）：間隔 15.00 ms、延遲 4 個連�
   4. 測試時不要輸入私人文字或記錄座標。
 - 2026-12-02 的實測結果與判讀見[藍牙滑鼠順暢度分析](#第-3-階段藍牙滑鼠順暢度分析2026-12-02)：首輪藍牙滑鼠的事件處理間隔較長，但晚間複測未重現此差異，暫停 Mouse Without Borders 的單次結果也未改善。操作者體感是有線較順、藍牙明顯頓挫；量測區段沒有對應差異，首要候選是共用內建藍牙無線電，目前沒有經證實的 KeyHop 端軟體優化。
 - 先前已移除每次輸入都建立的捕捉型 enqueue 委派（`d21aeae`）；HID 報告順序、移動合併、逾時／背壓與 local-first 交還規則均未改變。
-- 目前版本程式碼基準：`049beb3`（第 5 階段系統匣狀態與復原，以及進入 iPad 時不再掃過角落／邊緣；建立於第 4 階段 `a261bc6` 之上：左右邊緣自動切換；遠端期間隱藏停放游標；虛擬桌面多螢幕邊緣、2 像素容差、擴充的邊緣診斷、拒絕進入時指出失敗的接收端狀態、加大的進入定位位移、返回時的游標還原修正、左右自動偵測，以及依垂直位置進入 iPad）。
-  - Release solution build 為 0 警告、0 錯誤；150 項硬體無關測試全數通過，格式檢查通過。
+- 目前版本程式碼基準：`ff723f6`（第 6 階段 WinUI 3 `KeyHop.App`，建立於 `31a1a08` 的 `KeyHop.Platform` 重構與 `7d3fc58` 的設定模型之上；第 5 階段 `049beb3` 的行為未變）。
+  - Release solution build 為 0 警告、0 錯誤；171 項硬體無關測試全數通過，格式檢查通過。
   - 原生 `verify-input` 通過，包含合成移動、滾輪與側鍵檢查：垂直滾輪送出一格報告，水平滾輪被攔截、計數，且不停止遠端；XBUTTON1／XBUTTON2 送出第 4／5 鍵報告且不停止遠端；捕捉層只建立並配置於隱藏狀態。它不驗證 Raw Input 註冊或實體滑鼠邊緣事件。原生 `paired` 曾在實機列出 iPad 與 MX Vertical 的連線參數（`0638a06`）。
   - 未啟用輸入的橋接以結束碼 2 拒絕。
-- [目前的 Native AOT 發佈檔](./artifacts/win-x64/KeyHop.Probe.exe)：
-  - 單一 Windows x64 EXE，5,584,896 bytes，`verify-input` 顯示 `Native AOT：是`。
-    - SHA-256：`DFF8CCDB6ED7890067FAD6AFD9AE5E334482ED8F059E62CC9A7798D3811EBB8C`。
+- [目前的 Native AOT 發佈檔](./artifacts/win-x64/KeyHop.Probe.exe)（診斷用主控台程式；App 請見第 6 階段資料夾發佈）：
+  - 單一 Windows x64 EXE，5,599,232 bytes，`verify-input` 顯示 `Native AOT：是`。
+    - SHA-256：`EE8B41011B66BD65DA69D1B9DDE79AAD1674C12A18EE65FE82EC2B099E3D2C80`。
   - 開發驗證沒有安裝實體 Hook、註冊快捷鍵、顯示捕捉層、廣播、配對或調整連線參數。
 - 上一版 `6d1ffdb` 的發佈檔為 5,586,432 bytes，SHA-256 `11C7E1D94802527A5553BDB45BFDC294B23B3AE07C7CC094B4E353E74A348AD2`；`182762b` 的發佈檔為 5,583,360 bytes，SHA-256 `2F53DD12A349F82B2B872E20816E28C74AAB5CBEF417DB3C978580F70425B55A`；`8dadc97` 的發佈檔為 5,582,848 bytes，SHA-256 `1FA3A2601BBB5FF46BF9B1836F0E2A088F1168ACFF74E42509F35D5670A19282`；`e9a5bf6` 的發佈檔為 5,578,240 bytes，SHA-256 `B87B0D576E212638818A6B30EAC71A57E86442C95EB40BCC7D1DBB89175C83B3`；`a261bc6` 的發佈檔為 5,508,096 bytes，SHA-256 `4295E58A1A0C8E5A3AB083066D804904912C534C9B1F732174166F986EAE184A`；`cefc8f2` 的發佈檔為 5,504,000 bytes，SHA-256 `942FE84F5CCEC1E5E761536FA1C2E0399808721E5CE0894D1A25CA8F59431151`；`ab4e167` 的發佈檔為 5,503,488 bytes，SHA-256 `B7597700A6038F9B8114C508559F747B6FB2F79A11A0157D556F9B246206A764`；`e580756` 的發佈檔為 5,503,488 bytes，SHA-256 `9220E0A0D1B6D9CB74F6FE0B1AA511807DD185BE16904D3271234E6C6319604F`；`1938552` 的發佈檔為 5,503,488 bytes，SHA-256 `587C2E7B4C3A84103B207D272018A2BC20250E96336FFC94CD2B1E8009890C20`；`765ce3a` 的發佈檔為 5,502,464 bytes，SHA-256 `D83F6D1B9725D49AAEF65EFC187D0539A6C84DE9C43C77C8F4D0CA75CFB1CDA9`；`ace0214` 的發佈檔為 5,500,416 bytes，SHA-256 `E216B64CA7B33C91007AC2A26A9BB66E472310006025F837D6751F0E2ACFAC57`；`81bb64c` 的發佈檔為 5,497,344 bytes，SHA-256 `6A729C51EDBACB54C5993F3990A98398BDCDD6063BD6CC06E65C0D9B31C151CD`；`957dd6e` 的發佈檔為 5,498,880 bytes，SHA-256 `0D434713BDFEFA15BFDEFB5E5F3761BCB5A751D33923455FABB900543B55C0C4`；`ca7b4f4` 的發佈檔為 5,498,368 bytes，SHA-256 `6D39CFBC1F0D6AB8942AF53F4AAC69425D1022CC48A80DEB9CA7614F48FD1400`；`423dad8` 的發佈檔為 5,497,344 bytes，SHA-256 `7900F12E124B8E023DC9368B43C4139A6E95E332461045C62047F8739E1E4F07`，皆不適用於目前版本。
 - 更早的 `0638a06` 的發佈檔為 5,483,008 bytes，SHA-256 `EA3063C6CC3E2A23B7906D2C3ED4F6C5E482EA75ED33241EDA599D4056014942`；`e70946e` 的發佈檔為 5,477,888 bytes，SHA-256 `5BC29BA5A93DE210D6E839816A38AAA1B9641F6B0047B5F9DF73915114D7B7B3`；量測基準 `d21aeae` 的發佈檔為 5,438,464 bytes，SHA-256 `BF2B7333958F7E6D58F3064A9B4DE9927FD7615A245F0ED006799A4801763BE2`。三者皆不適用於目前版本。
@@ -536,6 +546,13 @@ dotnet publish .\src\KeyHop.Probe\KeyHop.Probe.csproj -c Release -r win-x64 -p:D
 不要額外設定 `PublishSingleFile`：Native AOT 本身已產生原生執行檔。
 專案不複製原生 PDB 到發佈目錄；偵錯符號並非執行必要檔案。
 
+WinUI 3 App（第 6 階段）以資料夾發佈，單獨建置需指定平台：
+
+```powershell
+dotnet publish .\src\KeyHop.App\KeyHop.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\app-win-x64
+```
+
+整個 `artifacts\app-win-x64` 資料夾需一起攜帶（已自包含 Windows App SDK，不需另裝執行階段）；啟動 `KeyHop.exe` 不會啟用藍牙，須在狀態頁按「啟用 KeyHop」。
 SDK 10.0.400 預設選用的 AOT 編譯器 10.0.11 被 NuGet 稽核指出有已知弱點。
 因此 [Probe 專案](src/KeyHop.Probe/KeyHop.Probe.csproj)明確選用
 .NET 執行階段與 AOT 編譯器 10.0.15；沒有停用套件稽核或壓制警告。

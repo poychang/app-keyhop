@@ -52,11 +52,14 @@
 
 ## Repository layout and validation
 
-- `src/KeyHop.Core`: platform-independent HID reports and receiver-readiness rules.
-- `src/KeyHop.Probe`: opt-in Windows GATT probe plus stage-four console input bridge; not yet the tray/UI application.
+- `src/KeyHop.Core`: platform-independent HID reports, receiver-readiness rules, and settings/setup models.
+- `src/KeyHop.Platform`: Windows GATT, input bridge, tray icon and the public `KeyHopService` facade shared by the console probe and the app. It must not write user-facing text that names console commands.
+- `src/KeyHop.Probe`: opt-in console front end (single AOT executable) kept for diagnostics and hardware validation.
+- `src/KeyHop.App`: WinUI 3 (Windows App SDK, unpackaged, self-contained, Native AOT) tray application. Its CsWinRT AOT optimizer must stay enabled (`CsWinRTAotWarningLevel` 2): classes that cross the WinRT boundary (view models, collections bound to `ItemsSource`) must be `partial`, otherwise XAML bindings fail at runtime with 0x80070057 although the build passes. Use `src/KeyHop.App` only through `KeyHopService`; it must not start Bluetooth before the user presses Start.
 - `tests/KeyHop.Core.Tests`: deterministic, hardware-free xUnit tests.
-- Build: `dotnet build .\KeyHop.slnx -c Release`.
+- Build: `dotnet build .\KeyHop.slnx -c Release`. The App alone needs `-p:Platform=x64`.
 - Test: `dotnet test .\tests\KeyHop.Core.Tests\KeyHop.Core.Tests.csproj -c Release`.
-- Publish: `dotnet publish .\src\KeyHop.Probe\KeyHop.Probe.csproj -c Release -r win-x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\win-x64`.
+- Publish probe: `dotnet publish .\src\KeyHop.Probe\KeyHop.Probe.csproj -c Release -r win-x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\win-x64`.
+- Publish app (a folder, not a single executable, because WinUI 3 ships native DLLs and resources): `dotnet publish .\src\KeyHop.App\KeyHop.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:DebugType=None -p:DebugSymbols=false -o .\artifacts\app-win-x64`.
 - Follow [README](README.md) for native checks and physical iPad acceptance. Never run `serve --confirm-built-in` or `bridge --confirm-built-in --enable-input` as unattended validation. `verify-input` must remain free of hooks, hotkey registration, visible windows and cursor movement.
 - Keep the explicitly patched AOT compiler/runtime aligned when updating dependencies; do not disable NuGet auditing to accommodate an older SDK's vulnerable bundled compiler.
