@@ -22,9 +22,22 @@ public sealed class InputCaptureState
     private byte _remoteButtons;
     private bool _entryPending;
     private bool _wasRemote;
+    private int _shortcuts = Pack(ShortcutSettings.Default);
 
     public bool AllReleased => _down.Count == 0 && _physicalButtons == 0;
     public byte RemoteButtons => _hid.MouseButtons;
+    public ShortcutSettings Shortcuts => Unpack(Volatile.Read(ref _shortcuts));
+
+    // Called from the settings thread while the hook thread reads it, so both keys travel in one int.
+    public void SetShortcuts(ShortcutSettings shortcuts)
+    {
+        if (shortcuts.Validate() is { } error)
+            throw new ArgumentException(error, nameof(shortcuts));
+        Volatile.Write(ref _shortcuts, Pack(shortcuts));
+    }
+
+    private static int Pack(ShortcutSettings value) => (value.ToggleFunctionKey << 8) | value.ReturnFunctionKey;
+    private static ShortcutSettings Unpack(int value) => new(value >> 8, value & 0xFF);
 
     public KeyRouting Key(int virtualKey, int scanCode, bool extended, bool isDown, bool remote)
     {
@@ -38,14 +51,16 @@ public sealed class InputCaptureState
 
         bool control = _down.Values.Any(key => key is 0x11 or 0xA2 or 0xA3);
         bool alt = _down.Values.Any(key => key is 0x12 or 0xA4 or 0xA5);
-        if (firstDown && control && alt && virtualKey is 0x78 or 0x79)
+        var shortcuts = Shortcuts;
+        bool isReturnKey = virtualKey == shortcuts.ReturnVirtualKey;
+        if (firstDown && control && alt && (virtualKey == shortcuts.ToggleVirtualKey || isReturnKey))
         {
             _shortcutKeys.Add(identity);
-            if (virtualKey == 0x79 || remote)
+            if (isReturnKey || remote)
             {
                 _entryPending = false;
                 _hid.ReleaseAll();
-                return new(true, virtualKey == 0x79 ? InputControlAction.ForceReturn : InputControlAction.Return);
+                return new(true, isReturnKey ? InputControlAction.ForceReturn : InputControlAction.Return);
             }
             _entryPending = true;
             return new(true, InputControlAction.None);

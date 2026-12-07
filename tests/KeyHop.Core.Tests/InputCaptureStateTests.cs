@@ -24,6 +24,19 @@ public sealed class InputCaptureStateTests
     }
 
     [Fact]
+    public void Configured_shortcuts_replace_the_defaults()
+    {
+        var state = new InputCaptureState();
+        state.SetShortcuts(new(5, 6));
+        state.Key(0xA2, 0x1D, false, true, false);
+        state.Key(0xA4, 0x38, false, true, false);
+        Assert.False(state.Key(0x78, 0x43, false, true, false).Suppress);
+        Assert.True(state.Key(0x74, 0x3F, false, true, false).Suppress);
+        Assert.Equal(InputControlAction.ForceReturn, state.Key(0x75, 0x40, false, true, true).Action);
+        Assert.Throws<ArgumentException>(() => state.SetShortcuts(new(4, 4)));
+    }
+
+    [Fact]
     public void ForceReturnDoesNotReplayRemoteHeldKeysOrButtonUpsLocally()
     {
         var state = new InputCaptureState();

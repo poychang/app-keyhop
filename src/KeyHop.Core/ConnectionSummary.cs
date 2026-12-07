@@ -16,7 +16,8 @@ public readonly record struct ConnectionInputs(
     bool Authorized,
     ReceiverState State,
     bool HasRemembered,
-    bool RememberedReady);
+    bool RememberedReady,
+    ShortcutSettings? Shortcuts = null);
 
 public readonly record struct StatusNotice(string Message, bool Warning);
 
@@ -36,11 +37,12 @@ public sealed record ConnectionSummary(ConnectionLevel Level, string Headline, s
 
     public static ConnectionSummary Create(ConnectionInputs inputs)
     {
+        var shortcuts = inputs.Shortcuts ?? ShortcutSettings.Default;
         if (!inputs.BridgeAvailable)
             return new(ConnectionLevel.Fault, "輸入橋接已停用",
                 "Windows 輸入已放行。請結束 KeyHop 後重新啟動。", false);
         if (inputs.Remote)
-            return new(ConnectionLevel.Remote, "輸入目的地：iPad", "Ctrl+Alt+F10 可立即返回 Windows。", false);
+            return new(ConnectionLevel.Remote, "輸入目的地：iPad", $"{shortcuts.ReturnText} 可立即返回 Windows。", false);
         if (inputs.State == ReceiverState.Unavailable)
             return new(ConnectionLevel.Unavailable, "藍牙廣播未運作",
                 "輸入留在 Windows。請確認藍牙已開啟，再結束並重新啟動 KeyHop。", false);
@@ -48,7 +50,7 @@ public sealed record ConnectionSummary(ConnectionLevel Level, string Headline, s
         {
             if (inputs.State == ReceiverState.Ready)
                 return new(ConnectionLevel.Ready, "輸入目的地：Windows；iPad 已就緒",
-                    "從螢幕最左或最右側持續推出，或按 Ctrl+Alt+F9 切換。", false);
+                    $"從螢幕最左或最右側持續推出，或按 {shortcuts.ToggleText} 切換。", false);
             string reason = inputs.State switch
             {
                 ReceiverState.AwaitingChannels => "鍵盤與滑鼠通道未同時連線，iPad 可能已睡眠或超出範圍。",
@@ -65,7 +67,7 @@ public sealed record ConnectionSummary(ConnectionLevel Level, string Headline, s
             return new(ConnectionLevel.Waiting, "輸入目的地：Windows；等待已記住的 iPad 重新連線",
                 "請在 iPad「設定 > 藍牙」點選這台電腦。若仍無法連線，請在 iPad 忽略此裝置後重新配對，必要時也移除 Windows 的舊配對。", false);
         return new(ConnectionLevel.Waiting, "輸入目的地：Windows；尚未授權 iPad",
-            "請在主控台依指引配對，並用 receivers、authorize 授權；授權後 remember 可讓下次從系統匣授權。", false);
+            "請先在 iPad 配對這台電腦並完成授權；授權後選擇記住，下次可從系統匣或 KeyHop 視窗直接授權。", false);
     }
 
     // Remote-to-local returns are reported by the bridge with their precise reason.
