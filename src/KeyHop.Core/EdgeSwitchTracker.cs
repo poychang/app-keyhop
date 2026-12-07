@@ -6,6 +6,10 @@ public enum InputEdge
     Right
 }
 
+// Counts only; never positions or movement contents.
+public readonly record struct EdgeDiagnostics(
+    long RawEvents, long OutwardEvents, long OutwardEdgeEvents, long CursorJumps, long Entries);
+
 public sealed class EdgeSwitchTracker
 {
     public const int RequiredPushDistance = 48;
@@ -32,16 +36,45 @@ public sealed class EdgeSwitchTracker
         _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
     };
 
+    // Another tool may park the cursor a pixel or two short of the physical edge.
+    public const int EdgeTolerance = 2;
+    private const int JumpThreshold = 400;
+
+    private long _rawEvents;
+    private long _outwardEvents;
+    private long _edgeEvents;
+    private long _jumpEvents;
+    private long _entries;
+    private int _lastCursorX = int.MinValue;
+
+    public EdgeDiagnostics Diagnostics => new(
+        Interlocked.Read(ref _rawEvents), Interlocked.Read(ref _outwardEvents),
+        Interlocked.Read(ref _edgeEvents), Interlocked.Read(ref _jumpEvents),
+        Interlocked.Read(ref _entries));
+
+    // left/right bound the whole virtual desktop, so on several monitors they are the outermost edges.
     public bool ObserveLocal(int deltaX, int deltaY, int cursorX, int cursorY,
-        int width, int height, InputEdge edge)
+        int left, int right, InputEdge edge)
     {
-        ValidateDimensions(width, height);
+        if (right <= left)
+            throw new ArgumentOutOfRangeException(nameof(right));
+        Interlocked.Increment(ref _rawEvents);
+        if (_lastCursorX != int.MinValue && Math.Abs((long)cursorX - _lastCursorX) > JumpThreshold)
+            Interlocked.Increment(ref _jumpEvents);
+        _lastCursorX = cursorX;
+
         bool atEdge = edge switch
         {
-            InputEdge.Left => cursorX <= 0,
-            InputEdge.Right => cursorX >= width - 1,
+            InputEdge.Left => cursorX <= left + EdgeTolerance,
+            InputEdge.Right => cursorX >= right - 1 - EdgeTolerance,
             _ => throw new ArgumentOutOfRangeException(nameof(edge))
         };
+        if (OutwardDistance(deltaX, edge) > 0)
+        {
+            Interlocked.Increment(ref _outwardEvents);
+            if (atEdge)
+                Interlocked.Increment(ref _edgeEvents);
+        }
         if (!atEdge || MovesInward(deltaX, edge))
         {
             ResetLocalPush();
@@ -64,6 +97,7 @@ public sealed class EdgeSwitchTracker
         if (_localPushDistance < RequiredPushDistance)
             return false;
         ResetLocalPush();
+        Interlocked.Increment(ref _entries);
         return true;
     }
 
@@ -120,6 +154,15 @@ public sealed class EdgeSwitchTracker
         _remoteX = ClampCoordinate((long)_remoteX + deltaX, _remoteWidth);
         _remoteY = ClampCoordinate((long)_remoteY + deltaY, _remoteHeight);
         return false;
+    }
+
+    public void ResetDiagnostics()
+    {
+        Interlocked.Exchange(ref _rawEvents, 0);
+        Interlocked.Exchange(ref _outwardEvents, 0);
+        Interlocked.Exchange(ref _edgeEvents, 0);
+        Interlocked.Exchange(ref _jumpEvents, 0);
+        Interlocked.Exchange(ref _entries, 0);
     }
 
     public void Reset()

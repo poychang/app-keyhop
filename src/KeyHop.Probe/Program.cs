@@ -243,7 +243,8 @@ internal static class Program
                         Console.WriteLine("實體輸入目的地：Windows。");
                         break;
                     case ["edge"] when bridge is not null:
-                        Console.WriteLine($"目前切換邊緣：{DescribeEdge(bridge.SelectedEdge)}。");
+                        Console.WriteLine($"目前切換邊緣：{DescribeEdge(bridge.SelectedEdge)}（多螢幕時為整體桌面的最{(bridge.SelectedEdge == InputEdge.Left ? "左" : "右")}側）。");
+                        Console.WriteLine(bridge.EdgeDiagnostics());
                         break;
                     case ["edge", var side] when bridge is not null && TryParseEdge(side, out var edge):
                         bridge.SetEdge(edge);

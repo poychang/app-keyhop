@@ -66,6 +66,14 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             throw new ProbeFailure("請先返回 Windows，再變更切換邊緣。");
         Interlocked.Exchange(ref _selectedEdge, (int)edge);
         _edgeSwitch.ResetLocalPush();
+        _edgeSwitch.ResetDiagnostics();
+    }
+
+    public string EdgeDiagnostics()
+    {
+        var d = _edgeSwitch.Diagnostics;
+        return $"邊緣診斷（僅計數，不含座標）：滑鼠原始事件 {d.RawEvents}、朝 {(SelectedEdge == InputEdge.Left ? "左" : "右")} 移動 {d.OutwardEvents}、" +
+            $"其中游標位於邊緣 {d.OutwardEdgeEvents}、游標跳動 {d.CursorJumps}、成功切換 {d.Entries}。";
     }
 
     public static async Task<WindowsInputBridge> StartAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken)
@@ -514,9 +522,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 _ = Task.Run(() => Console.Error.WriteLine("未切換：請放開全部按鍵與滑鼠按鈕，再按 Ctrl+Alt+F9。"));
                 return;
             }
-            if (!NativeInput.IsDefaultInputDesktop() || NativeInput.GetSystemMetrics(80) != 1)
+            if (!NativeInput.IsDefaultInputDesktop())
             {
-                _ = Task.Run(() => Console.Error.WriteLine("未切換：本階段僅支援一般互動桌面及單一螢幕。"));
+                _ = Task.Run(() => Console.Error.WriteLine("未切換：本階段僅支援一般互動桌面。"));
                 return;
             }
             if (NativeInput.GetPhysicalCursorPos(out _savedCursor) == 0)
@@ -727,8 +735,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     {
         if (_verifyOnly || _stopping || !IsAvailable || _peripheral is null)
             return;
-        if (IsRemote || Volatile.Read(ref _localOperations) != 0 ||
-            NativeInput.GetSystemMetrics(80) != 1 || !_capture.AllReleased)
+        if (IsRemote || Volatile.Read(ref _localOperations) != 0 || !_capture.AllReleased)
         {
             _edgeSwitch.ResetLocalPush();
             return;
@@ -750,11 +757,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             return;
         if (NativeInput.GetPhysicalCursorPos(out var cursor) == 0)
             throw NativeInput.Error("讀取邊緣切換游標");
-        int width = NativeInput.GetSystemMetrics(0);
-        int height = NativeInput.GetSystemMetrics(1);
+        int virtualLeft = NativeInput.GetSystemMetrics(76);
+        int virtualWidth = NativeInput.GetSystemMetrics(78);
+        if (virtualWidth <= 0)
+            throw NativeInput.Error("讀取虛擬桌面範圍");
         InputEdge edge = SelectedEdge;
         if (!_edgeSwitch.ObserveLocal(rawInput.Mouse.LastX, rawInput.Mouse.LastY,
-                cursor.X, cursor.Y, width, height, edge))
+                cursor.X, cursor.Y, virtualLeft, virtualLeft + virtualWidth, edge))
             return;
         if (!_capture.RequestEntry(remote: false) || !_capture.TakeEntryRequest())
             return;

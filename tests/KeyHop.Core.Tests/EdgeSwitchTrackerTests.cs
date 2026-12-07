@@ -13,8 +13,53 @@ public sealed class EdgeSwitchTrackerTests
     {
         var tracker = new EdgeSwitchTracker();
 
-        Assert.False(tracker.ObserveLocal(firstX, firstY, cursorX, cursorY, 100, 100, edge));
-        Assert.True(tracker.ObserveLocal(secondX, secondY, cursorX, cursorY, 100, 100, edge));
+        Assert.False(tracker.ObserveLocal(firstX, firstY, cursorX, cursorY, 0, 100, edge));
+        Assert.True(tracker.ObserveLocal(secondX, secondY, cursorX, cursorY, 0, 100, edge));
+    }
+
+    [Theory]
+    [InlineData(InputEdge.Left, -1920, 3840, -1920, -1)]
+    [InlineData(InputEdge.Right, -1920, 3840, 1919, 1)]
+    [InlineData(InputEdge.Left, 0, 100, 2, -1)]
+    [InlineData(InputEdge.Right, 0, 100, 97, 1)]
+    public void VirtualDesktopBoundsAndToleranceDefineOutermostEdges(
+        InputEdge edge, int left, int width, int cursorX, int sign)
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        Assert.False(tracker.ObserveLocal(sign * 47, 0, cursorX, 50, left, left + width, edge));
+        Assert.True(tracker.ObserveLocal(sign, 0, cursorX, 50, left, left + width, edge));
+        Assert.Equal(1, tracker.Diagnostics.Entries);
+        Assert.Equal(2, tracker.Diagnostics.OutwardEdgeEvents);
+    }
+
+    [Theory]
+    [InlineData(InputEdge.Left, 3, -1)]
+    [InlineData(InputEdge.Right, 96, 1)]
+    [InlineData(InputEdge.Right, -100, 1)]
+    public void CursorAwayFromOutermostEdgeNeverEnters(InputEdge edge, int cursorX, int sign)
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        for (int i = 0; i < 10; i++)
+            Assert.False(tracker.ObserveLocal(sign * 47, 0, cursorX, 50, 0, 100, edge));
+        Assert.Equal(10, tracker.Diagnostics.OutwardEvents);
+        Assert.Equal(0, tracker.Diagnostics.OutwardEdgeEvents);
+    }
+
+    [Fact]
+    public void DiagnosticsCountCursorJumpsWithoutStoringPositions()
+    {
+        var tracker = new EdgeSwitchTracker();
+
+        tracker.ObserveLocal(10, 0, 99, 50, 0, 3840, InputEdge.Right);
+        tracker.ObserveLocal(10, 0, 3839, 50, 0, 3840, InputEdge.Right);
+        tracker.ObserveLocal(10, 0, 0, 50, 0, 3840, InputEdge.Right);
+
+        Assert.Equal(3, tracker.Diagnostics.RawEvents);
+        Assert.Equal(2, tracker.Diagnostics.CursorJumps);
+        tracker.ResetDiagnostics();
+        Assert.Equal(default, tracker.Diagnostics);
     }
 
     [Fact]
@@ -22,12 +67,12 @@ public sealed class EdgeSwitchTrackerTests
     {
         var tracker = new EdgeSwitchTracker();
 
-        Assert.False(tracker.ObserveLocal(0, 0, 0, 50, 100, 100, InputEdge.Left));
-        Assert.False(tracker.ObserveLocal(-20, 0, 1, 50, 100, 100, InputEdge.Left));
-        Assert.False(tracker.ObserveLocal(-47, 0, 0, 50, 100, 100, InputEdge.Left));
-        Assert.False(tracker.ObserveLocal(1, 0, 0, 50, 100, 100, InputEdge.Left));
-        Assert.False(tracker.ObserveLocal(-47, 0, 0, 50, 100, 100, InputEdge.Left));
-        Assert.True(tracker.ObserveLocal(-1, 0, 0, 50, 100, 100, InputEdge.Left));
+        Assert.False(tracker.ObserveLocal(0, 0, 0, 50, 0, 100, InputEdge.Left));
+        Assert.False(tracker.ObserveLocal(-20, 0, 3, 50, 0, 100, InputEdge.Left));
+        Assert.False(tracker.ObserveLocal(-47, 0, 0, 50, 0, 100, InputEdge.Left));
+        Assert.False(tracker.ObserveLocal(1, 0, 0, 50, 0, 100, InputEdge.Left));
+        Assert.False(tracker.ObserveLocal(-47, 0, 0, 50, 0, 100, InputEdge.Left));
+        Assert.True(tracker.ObserveLocal(-1, 0, 0, 50, 0, 100, InputEdge.Left));
     }
 
     [Theory]
@@ -41,8 +86,8 @@ public sealed class EdgeSwitchTrackerTests
 
         for (int i = 0; i < 10 && !entered; i++)
         {
-            Assert.False(tracker.ObserveLocal(jitterX, jitterY, cursorX, cursorY, 100, 100, edge));
-            entered = tracker.ObserveLocal(outX, outY, cursorX, cursorY, 100, 100, edge);
+            Assert.False(tracker.ObserveLocal(jitterX, jitterY, cursorX, cursorY, 0, 100, edge));
+            entered = tracker.ObserveLocal(outX, outY, cursorX, cursorY, 0, 100, edge);
         }
 
         Assert.True(entered);
@@ -54,7 +99,7 @@ public sealed class EdgeSwitchTrackerTests
         var tracker = new EdgeSwitchTracker();
 
         for (int i = 0; i < 200; i++)
-            Assert.False(tracker.ObserveLocal(-1, 5, 0, 50, 100, 100, InputEdge.Left));
+            Assert.False(tracker.ObserveLocal(-1, 5, 0, 50, 0, 100, InputEdge.Left));
     }
 
     [Fact]
@@ -62,11 +107,11 @@ public sealed class EdgeSwitchTrackerTests
     {
         var tracker = new EdgeSwitchTracker();
 
-        Assert.False(tracker.ObserveLocal(10, 10, 99, 50, 100, 100, InputEdge.Right));
-        Assert.False(tracker.ObserveLocal(10, -10, 99, 50, 100, 100, InputEdge.Right));
-        Assert.False(tracker.ObserveLocal(10, 10, 99, 50, 100, 100, InputEdge.Right));
-        Assert.False(tracker.ObserveLocal(10, -10, 99, 50, 100, 100, InputEdge.Right));
-        Assert.True(tracker.ObserveLocal(10, 10, 99, 50, 100, 100, InputEdge.Right));
+        Assert.False(tracker.ObserveLocal(10, 10, 99, 50, 0, 100, InputEdge.Right));
+        Assert.False(tracker.ObserveLocal(10, -10, 99, 50, 0, 100, InputEdge.Right));
+        Assert.False(tracker.ObserveLocal(10, 10, 99, 50, 0, 100, InputEdge.Right));
+        Assert.False(tracker.ObserveLocal(10, -10, 99, 50, 0, 100, InputEdge.Right));
+        Assert.True(tracker.ObserveLocal(10, 10, 99, 50, 0, 100, InputEdge.Right));
     }
 
     [Theory]
