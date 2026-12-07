@@ -290,8 +290,20 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     public async Task<InputTarget> OpenInputTargetAsync(CancellationToken cancellationToken)
     {
         string? id = Volatile.Read(ref _authorizedId);
-        if (id is null || await GetStateAsync(cancellationToken) != ReceiverState.Ready)
-            throw new ProbeFailure("接管前須重新核對接收端授權、配對及鍵鼠通道。");
+        var state = id is null ? ReceiverState.AwaitingAuthorization : await GetStateAsync(cancellationToken);
+        if (id is null || state != ReceiverState.Ready)
+        {
+            string reason = state switch
+            {
+                ReceiverState.Unavailable => "藍牙廣告未運作",
+                ReceiverState.AwaitingAuthorization => "尚未授權，或授權已被清除（請重新 receivers、authorize）",
+                ReceiverState.AwaitingPairing => "Windows 未與接收端配對",
+                ReceiverState.AwaitingChannels => "鍵盤與滑鼠通道未同時連線（iPad 可能已斷線或睡眠）",
+                ReceiverState.Suspended => "接收端已暫停",
+                _ => "接收端狀態不明"
+            };
+            throw new ProbeFailure($"接管前須重新核對接收端授權、配對及鍵鼠通道：{reason}。可用 status 查看目前狀態。");
+        }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
         var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
