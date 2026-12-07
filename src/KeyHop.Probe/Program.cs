@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using KeyHop.Core;
+using KeyHop.Platform;
 
 namespace KeyHop.Probe;
 
@@ -494,8 +495,8 @@ internal static class Program
               edge              查看目前切換邊緣（bridge）
               edge auto         左右兩側自動偵測（bridge，預設）
               edge <方向>       固定 left 或 right（bridge，本次執行有效）
-              ipad-height [N]   查看或設定進入 iPad 時垂直定位的高度計數（bridge，預設 600，本次執行有效；relative 模式使用）
-              ipad-entry [模式] 查看或設定進入 iPad 的起點：corner（預設，一律從上方角落開始）或 relative（依垂直位置）
+              ipad-height [N]   查看或設定進入 iPad 時垂直定位的高度計數（bridge，預設 600，本次執行有效；direct 模式使用）
+              ipad-entry [模式] 查看或設定進入 iPad 的起點：direct（預設，推到進入側並微調垂直位置）或 none（完全不定位）
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下

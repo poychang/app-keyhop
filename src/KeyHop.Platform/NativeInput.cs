@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 internal static unsafe partial class NativeInput
 {

@@ -5,7 +5,7 @@ using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
 using Windows.Storage.Streams;
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 internal sealed class GattHidPeripheral : IAsyncDisposable
 {
@@ -202,7 +202,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
             if (device is null)
-                throw new ProbeFailure("Windows 無法取得已訂閱接收端的資訊。請重新連線後再執行 receivers。");
+                throw new ProbeFailure("Windows 無法取得已訂閱接收端的資訊。請重新連線後再重新整理清單。");
             string pairingId = device.DeviceInformation.Id;
             candidates[pairingId] = new(pairingId, DisplayName(device.Name), device.DeviceInformation.Pairing.IsPaired,
                 device.ConnectionStatus == BluetoothConnectionStatus.Connected,
@@ -229,15 +229,34 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         if (numbered)
             _listed = candidates;
         if (!candidates.Any(c => c.Keyboard && c.Mouse && c.Paired))
-            Console.WriteLine("尚無已配對且鍵鼠皆訂閱的 BLE 接收端。請在 iPad「設定 > 藍牙」連線，再執行 receivers；傳統藍牙或只有系統配對標示不算就緒。");
+            Console.WriteLine("尚無已配對且鍵鼠皆訂閱的 BLE 接收端。請在 iPad「設定 > 藍牙」連線，再重新整理接收端清單；傳統藍牙或只有系統配對標示不算就緒。");
         else if (numbered)
-            Console.WriteLine("核對手上的 iPad 與兩端配對提示，只對預期裝置輸入 authorize <編號>。名稱相同時不要猜編號。");
+            Console.WriteLine("核對手上的 iPad 與兩端配對提示，只對預期裝置授權。名稱相同時不要猜選項。");
+    }
+
+    // Structured variant for the UI: refreshes the list that AuthorizeAsync(id) selects from.
+    public async Task<IReadOnlyList<ReceiverCandidate>> RefreshReceiversAsync(CancellationToken cancellationToken)
+    {
+        var candidates = await GetReceiversAsync(cancellationToken);
+        _listed = candidates;
+        return candidates;
+    }
+
+    public bool IsAuthorized(ReceiverCandidate candidate) =>
+        candidate.SessionDeviceId is not null && candidate.SessionDeviceId == Volatile.Read(ref _authorizedId);
+
+    public Task AuthorizeAsync(string id, byte[]? remembered, CancellationToken cancellationToken)
+    {
+        int index = _listed.FindIndex(c => c.Id == id);
+        if (index < 0)
+            throw new ProbeFailure("這個接收端已不在清單中。請重新整理清單後再選擇。");
+        return AuthorizeAsync(index + 1, remembered, cancellationToken);
     }
 
     public async Task AuthorizeAsync(int number, byte[]? remembered, CancellationToken cancellationToken)
     {
         if (number < 1 || number > _listed.Count)
-            throw new ProbeFailure("請選擇最近一次 receivers 清單中的編號。");
+            throw new ProbeFailure("請選擇最近一次清單中的接收端。");
         await AuthorizeCandidateAsync(_listed[number - 1], remembered, cancellationToken);
     }
 
@@ -246,7 +265,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     {
         var matches = RememberedReady(await GetReceiversAsync(cancellationToken), remembered);
         if (matches.Count != 1)
-            throw new ProbeFailure("找不到唯一已重新連線的已記住接收端。請在 iPad 確認藍牙連線，或改用 receivers、authorize 核對。");
+            throw new ProbeFailure("找不到唯一已重新連線的已記住接收端。請在 iPad 確認藍牙連線，或到配對頁面手動核對後授權。");
         await AuthorizeCandidateAsync(matches[0], remembered, cancellationToken);
     }
 
@@ -286,7 +305,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
         if (sessionId is null || await EvaluateReceiverAsync(sessionId, cancellationToken) != ReceiverState.Ready)
             throw new ProbeFailure("授權要求鍵盤與滑鼠報告通道都連至同一個已配對接收端，且兩個通道都已連線、未暫停。");
         var keyboard = FindClient(_keyboard, sessionId)
-            ?? throw new ProbeFailure("選取的鍵盤通道已斷線。請重新執行 receivers。");
+            ?? throw new ProbeFailure("選取的鍵盤通道已斷線。請重新整理清單。");
         Volatile.Write(ref _authorizedId, sessionId);
         var session = keyboard.Session;
         _authorizedSession = session;
@@ -296,7 +315,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             Forget();
             throw new ProbeFailure("授權要求鍵盤與滑鼠報告通道都連至同一個已配對接收端，且兩個通道都已連線、未暫停。");
         }
-        Console.WriteLine($"已授權（僅限此次程序）：{candidate.Name}。輸入目的地仍是 Windows；須由邊緣推出、Ctrl+Alt+F9 或測試指令才會轉送。");
+        Console.WriteLine($"已授權（僅限此次程序）：{candidate.Name}。輸入目的地仍是 Windows；須由邊緣推出或切換快捷鍵才會轉送。");
         StateChanged?.Invoke();
     }
 
@@ -304,14 +323,14 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
     {
         string? id = Volatile.Read(ref _authorizedId);
         if (id is null)
-            throw new ProbeFailure("請先用 receivers 核對身分，再用 authorize <編號> 授權。");
+            throw new ProbeFailure("請先核對接收端身分並授權，再記住。");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
         using var device = await BluetoothLEDevice.FromIdAsync(id).AsTask(timeout.Token);
         if (device is null || await GetStateAsync(cancellationToken) != ReceiverState.Ready || id != Volatile.Read(ref _authorizedId))
             throw new ProbeFailure("只有已核對、已授權且鍵鼠通道就緒的接收端可以記住。");
         try { store.Save(device.DeviceInformation.Id); }
-        catch (InvalidOperationException) { throw new ProbeFailure("已有其他接收端紀錄，請先執行 forget。"); }
+        catch (InvalidOperationException) { throw new ProbeFailure("已有其他接收端紀錄，請先移除已記住的接收端。"); }
         catch (Exception ex) when (ProbeErrors.IsStorageFailure(ex))
         {
             throw new ProbeFailure($"無法儲存接收端記錄（HRESULT 0x{ex.HResult:X8}）。請檢查個人設定目錄權限與既有記錄；未確認儲存成功。");
@@ -333,13 +352,13 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
             string reason = state switch
             {
                 ReceiverState.Unavailable => "藍牙廣告未運作",
-                ReceiverState.AwaitingAuthorization => "尚未授權，或授權已被清除（請重新 receivers、authorize）",
+                ReceiverState.AwaitingAuthorization => "尚未授權，或授權已被清除（請重新核對並授權）",
                 ReceiverState.AwaitingPairing => "Windows 未與接收端配對",
                 ReceiverState.AwaitingChannels => "鍵盤與滑鼠通道未同時連線（iPad 可能已斷線或睡眠）",
                 ReceiverState.Suspended => "接收端已暫停",
                 _ => "接收端狀態不明"
             };
-            throw new ProbeFailure($"接管前須重新核對接收端授權、配對及鍵鼠通道：{reason}。可用 status 查看目前狀態。");
+            throw new ProbeFailure($"接管前須重新核對接收端授權、配對及鍵鼠通道：{reason}。");
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
@@ -606,7 +625,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                     BluetoothError.RadioNotAvailable => "無法使用藍牙無線電。請檢查內建藍牙開關及裝置管理員狀態。",
                     BluetoothError.ResourceInUse => "藍牙資源使用中。請先關閉其他周邊廣播程式，再重新啟動 KeyHop。",
                     BluetoothError.Success => "Windows 未提供錯誤碼，不能據此判定是系統原則或權限問題。",
-                    _ => $"Windows 回報藍牙錯誤：{args.Error}。請先執行 check 核對介面與廣播原則。"
+                    _ => $"Windows 回報藍牙錯誤：{args.Error}。請先檢查藍牙介面與廣播原則。"
                 };
                 failure = $"{service}廣播無法使用：{description}（{args.Status} / {args.Error}）。{detail}請勿繼續配對。";
             }
@@ -646,7 +665,7 @@ internal sealed class GattHidPeripheral : IAsyncDisposable
                 Forget();
                 Console.Error.WriteLine("警告：報告訂閱已中斷，可能無法向遠端傳送放開報告；本機輸入仍留在 Windows。");
             }
-            Console.WriteLine("HID 訂閱已變更。請用 receivers 或 status 檢查已配對的目標裝置。");
+            Console.WriteLine("HID 訂閱已變更。請重新整理接收端清單，檢查已配對的目標裝置。");
             StateChanged?.Invoke();
         }
         catch (Exception exception) when (ProbeErrors.IsPlatformFailure(exception))

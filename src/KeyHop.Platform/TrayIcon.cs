@@ -1,12 +1,12 @@
 using KeyHop.Core;
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 // Owned by the input message thread: Shell_NotifyIcon and the popup menu must run on the thread that owns the window.
 internal sealed unsafe class TrayIcon : IDisposable
 {
     internal const uint Callback = 0x8011;
-    internal const int AuthorizeCommand = 1, QuitCommand = 2;
+    internal const int OpenCommand = 3, AuthorizeCommand = 1, QuitCommand = 2;
     private const uint Add = 0, Modify = 1, Delete = 2;
     private const uint IconMessage = 1, IconImage = 2, IconTip = 4, IconBalloon = 0x10;
     private readonly nint _window;
@@ -74,6 +74,7 @@ internal sealed unsafe class TrayIcon : IDisposable
         {
             Append(menu, 0x3, 0, _summary.Headline);
             Append(menu, 0x800, 0, null);
+            Append(menu, 0, OpenCommand, "開啟 KeyHop");
             if (_summary.CanAuthorizeRemembered)
                 Append(menu, 0, AuthorizeCommand, "授權已重新連線的 iPad");
             Append(menu, 0, QuitCommand, "結束 KeyHop");

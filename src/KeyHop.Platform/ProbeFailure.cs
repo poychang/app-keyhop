@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 internal sealed class ProbeFailure(string message) : Exception(message);
 

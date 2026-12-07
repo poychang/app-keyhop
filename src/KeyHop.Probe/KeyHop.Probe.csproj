@@ -22,5 +22,6 @@
     </KnownILCompilerPack>
     <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" PrivateAssets="all" />
     <ProjectReference Include="..\KeyHop.Core\KeyHop.Core.csproj" />
+    <ProjectReference Include="..\KeyHop.Platform\KeyHop.Platform.csproj" />
   </ItemGroup>
 </Project>

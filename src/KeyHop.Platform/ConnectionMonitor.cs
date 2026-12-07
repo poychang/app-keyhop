@@ -1,6 +1,6 @@
 using KeyHop.Core;
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 // Keeps the tray in step with the receiver: it only reports state and never authorizes or routes input.
 internal sealed class ConnectionMonitor : IAsyncDisposable
@@ -14,6 +14,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
     private readonly Task _loop;
     private ConnectionSummary? _previous;
     private string? _storageWarning;
+
+    // Raised on a pool thread after every evaluation; handlers must not block.
+    public event Action<ConnectionSummary, ConnectionInputs>? Evaluated;
 
     public ConnectionMonitor(GattHidPeripheral peripheral, WindowsInputBridge bridge, Func<byte[]?> loadRemembered)
     {
@@ -47,9 +50,10 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         while (!token.IsCancellationRequested)
         {
             ConnectionSummary summary;
+            ConnectionInputs inputs;
             try
             {
-                summary = await EvaluateAsync(token);
+                (summary, inputs) = await EvaluateAsync(token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -60,12 +64,15 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
             {
                 summary = new(ConnectionLevel.Waiting, "輸入目的地：Windows；暫時無法確認接收端狀態",
                     $"狀態檢查失敗（HRESULT 0x{exception.HResult:X8}）；輸入留在 Windows。", false);
+                inputs = new(_bridge.IsAvailable, _bridge.IsRemote, _peripheral.HasAuthorization,
+                    ReceiverState.AwaitingChannels, false, false, _bridge.Shortcuts);
             }
             var notice = ConnectionSummary.Notify(_previous, summary);
             if (_previous?.Headline != summary.Headline)
                 Console.WriteLine($"狀態：{summary.Headline}。{summary.Detail}");
             _previous = summary;
             _bridge.UpdateStatus(summary, notice);
+            Evaluated?.Invoke(summary, inputs);
             try
             {
                 await _wake.WaitAsync(Fallback, token);
@@ -79,7 +86,7 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         }
     }
 
-    private async Task<ConnectionSummary> EvaluateAsync(CancellationToken cancellationToken)
+    private async Task<(ConnectionSummary Summary, ConnectionInputs Inputs)> EvaluateAsync(CancellationToken cancellationToken)
     {
         bool remote = _bridge.IsRemote;
         bool authorized = remote || _peripheral.HasAuthorization;
@@ -88,7 +95,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         byte[]? remembered = LoadRemembered();
         bool rememberedReady = !authorized && remembered is not null && state != ReceiverState.Unavailable &&
             await _peripheral.IsRememberedReceiverReadyAsync(remembered, cancellationToken);
-        return ConnectionSummary.Create(new(_bridge.IsAvailable, remote, authorized, state, remembered is not null, rememberedReady));
+        var inputs = new ConnectionInputs(_bridge.IsAvailable, remote, authorized, state, remembered is not null,
+            rememberedReady, _bridge.Shortcuts);
+        return (ConnectionSummary.Create(inputs), inputs);
     }
 
     private byte[]? LoadRemembered()

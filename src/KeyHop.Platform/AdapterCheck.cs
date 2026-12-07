@@ -7,7 +7,7 @@ using Windows.Devices.Radios;
 // Both device enumerations pass additional property names across the WinRT ABI.
 [assembly: WinRT.GeneratedWinRTExposedExternalType(typeof(List<string>))]
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 internal static class AdapterCheck
 {
@@ -26,7 +26,7 @@ internal static class AdapterCheck
         info.Properties.TryGetValue(containerProperty, out var value);
         Report(StartupDiagnostic.AdapterLocation(info.EnclosureLocation?.InDock == true, value as Guid?));
         var adapter = await BluetoothAdapter.FromIdAsync(info.Id).AsTask(cancellationToken)
-            ?? throw new ProbeFailure("已列出的藍牙介面無法使用。請重新執行 check。");
+            ?? throw new ProbeFailure("已列出的藍牙介面無法使用。請重新檢查。");
         Console.WriteLine($"支援低功耗藍牙（LE）：{(adapter.IsLowEnergySupported ? "是" : "否")}");
         Console.WriteLine($"支援 LE 周邊角色：{(adapter.IsPeripheralRoleSupported ? "是" : "否")}");
         if (!adapter.IsLowEnergySupported || !adapter.IsPeripheralRoleSupported)

@@ -2,12 +2,13 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using KeyHop.Core;
 
-namespace KeyHop.Probe;
+namespace KeyHop.Platform;
 
 internal sealed class WindowsInputBridge : IAsyncDisposable
 {
     private const string WindowClassName = "KeyHop.InputBridge";
-    private const uint BeginEntry = 0x8001, EntryReady = 0x8002, RestoreLocal = 0x8003, TrayUpdate = 0x8010, Close = 0x0010;
+    private const uint BeginEntry = 0x8001, EntryReady = 0x8002, RestoreLocal = 0x8003, ApplyShortcuts = 0x8004,
+        TrayUpdate = 0x8010, Close = 0x0010;
     private const int SurfaceRadius = 32;
     private static WindowsInputBridge? _current;
     private readonly GattHidPeripheral? _peripheral;
@@ -60,7 +61,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private StatusNotice? _trayNotice;
     private uint _taskbarCreated;
     private bool _trayAddedAtStart;
-
+    private bool _toggleHotkey, _returnHotkey;
+    private PendingShortcuts? _pendingShortcuts;
     private WindowsInputBridge(GattHidPeripheral? peripheral, bool verifyOnly)
     {
         _peripheral = peripheral;
@@ -75,13 +77,42 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     public bool AutoEdge => Volatile.Read(ref _autoEdge) != 0;
     public int ReceiverHeight => Volatile.Read(ref _receiverHeight);
     public EntryPlacement EntryPlacementMode => (EntryPlacement)Volatile.Read(ref _entryPlacement);
+    public ShortcutSettings Shortcuts => _capture.Shortcuts;
 
     public void SetEntryPlacement(EntryPlacement placement) => Volatile.Write(ref _entryPlacement, (int)placement);
 
     // Raised on the input thread or a pool thread; handlers must return quickly and never block.
     public event Action? AuthorizeRequested;
+    public event Action? OpenRequested;
     public event Action? QuitRequested;
     public event Action? StateChanged;
+
+    // Registration happens on the message thread; the hook keeps the old keys until the new ones are registered.
+    public Task SetShortcutsAsync(ShortcutSettings shortcuts)
+    {
+        if (shortcuts.Validate() is { } error)
+            throw new ProbeFailure(error);
+        if (Volatile.Read(ref _window) == 0)
+        {
+            _capture.SetShortcuts(shortcuts);
+            return Task.CompletedTask;
+        }
+        var pending = new PendingShortcuts(shortcuts);
+        if (Interlocked.CompareExchange(ref _pendingShortcuts, pending, null) is not null)
+            throw new ProbeFailure("快捷鍵設定正在套用，請稍候再試。");
+        if (NativeInput.PostMessage(_window, ApplyShortcuts, 0, 0) == 0)
+        {
+            Interlocked.Exchange(ref _pendingShortcuts, null);
+            throw new ProbeFailure("無法通知輸入執行緒套用快捷鍵。");
+        }
+        return pending.Completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private sealed class PendingShortcuts(ShortcutSettings settings)
+    {
+        public ShortcutSettings Settings { get; } = settings;
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     public void UpdateStatus(ConnectionSummary? summary, StatusNotice? notice = null)
     {
@@ -132,11 +163,15 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             $"因按鍵未放開或遠端中略過 {Interlocked.Read(ref _gatedRawEvents)}、成功切換 {d.Entries}。";
     }
 
-    public static async Task<WindowsInputBridge> StartAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken)
+    public static async Task<WindowsInputBridge> StartAsync(GattHidPeripheral peripheral, CancellationToken cancellationToken,
+        ShortcutSettings? shortcuts = null)
     {
         var bridge = new WindowsInputBridge(peripheral, verifyOnly: false);
+        if (shortcuts is { } configured)
+            bridge._capture.SetShortcuts(configured);
         await bridge.StartCoreAsync(cancellationToken);
-        Console.WriteLine("第 4 階段邊緣切換已啟用。預設自動偵測：從桌面最左或最右側持續推出即進入 iPad；Ctrl+Alt+F9 可手動切換，Ctrl+Alt+F10 強制返回。");
+        var active = bridge.Shortcuts;
+        Console.WriteLine($"邊緣切換已啟用。預設自動偵測：從桌面最左或最右側持續推出即進入 iPad；{active.ToggleText} 可手動切換，{active.ReturnText} 強制返回。");
         return bridge;
     }
 
@@ -282,7 +317,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            throw new ProbeFailure("Windows 輸入已恢復，但上一批遠端報告尚未結束。請 quit 後重新啟動；暫不允許更換接收端或傳送其他報告。");
+            throw new ProbeFailure("Windows 輸入已恢復，但上一批遠端報告尚未結束。請重新啟動 KeyHop 後再試；暫不允許更換接收端或傳送其他報告。");
         }
     }
 
@@ -336,7 +371,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private unsafe void RunMessageLoop()
     {
         nint keyboard = 0, mouse = 0, previousDpi = 0, module = 0;
-        bool registered = false, firstHotkey = false, secondHotkey = false, rawInputRegistered = false;
+        bool registered = false, rawInputRegistered = false;
         bool sessionNotifications = false, timer = false, ownsMutex = false;
         using var mutex = new Mutex(false, @"Local\KeyHop.InputBridge");
         try
@@ -346,7 +381,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 try { ownsMutex = mutex.WaitOne(0); }
                 catch (AbandonedMutexException) { ownsMutex = true; }
                 if (!ownsMutex)
-                    throw new ProbeFailure("已有另一個 KeyHop 輸入橋接程序。請先在該程序輸入 quit。");
+                    throw new ProbeFailure("已有另一個 KeyHop 輸入橋接程序在執行。請先結束該程序。");
                 if (!NativeInput.IsDefaultInputDesktop())
                     throw new ProbeFailure("只能在目前使用者的一般互動桌面啟動輸入橋接。");
             }
@@ -398,7 +433,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             if (!_verifyOnly && !_stopping)
             {
                 if (!PhysicalKeysReleased())
-                    throw new ProbeFailure("啟動橋接前請先放開全部按鍵與滑鼠按鈕，再重新執行指令。");
+                    throw new ProbeFailure("啟動橋接前請先放開全部按鍵與滑鼠按鈕，再重試。");
                 var rawMouse = new NativeInput.RawInputDevice
                 {
                     UsagePage = 1,
@@ -409,12 +444,13 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 if (NativeInput.RegisterRawInputDevices(&rawMouse, 1, (uint)sizeof(NativeInput.RawInputDevice)) == 0)
                     throw NativeInput.Error("註冊滑鼠原始輸入");
                 rawInputRegistered = true;
-                if (NativeInput.RegisterHotKey(_window, 1, 0x4003, 0x78) == 0)
-                    throw NativeInput.Error("註冊 Ctrl+Alt+F9，快捷鍵可能已被占用");
-                firstHotkey = true;
-                if (NativeInput.RegisterHotKey(_window, 2, 0x4003, 0x79) == 0)
-                    throw NativeInput.Error("註冊 Ctrl+Alt+F10，快捷鍵可能已被占用");
-                secondHotkey = true;
+                var shortcuts = _capture.Shortcuts;
+                if (NativeInput.RegisterHotKey(_window, 1, 0x4003, (uint)shortcuts.ToggleVirtualKey) == 0)
+                    throw NativeInput.Error($"註冊 {shortcuts.ToggleText}，快捷鍵可能已被占用");
+                _toggleHotkey = true;
+                if (NativeInput.RegisterHotKey(_window, 2, 0x4003, (uint)shortcuts.ReturnVirtualKey) == 0)
+                    throw NativeInput.Error($"註冊 {shortcuts.ReturnText}，快捷鍵可能已被占用");
+                _returnHotkey = true;
                 if (NativeInput.WTSRegisterSessionNotification(_window, 0) == 0)
                     throw NativeInput.Error("註冊鎖定與工作階段通知");
                 sessionNotifications = true;
@@ -465,8 +501,8 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             catch (Exception exception) { RecordFailure(exception); }
             CheckCleanup(!timer || NativeInput.KillTimer(_window, 1) != 0, "停止輸入心跳");
             CheckCleanup(!sessionNotifications || NativeInput.WTSUnRegisterSessionNotification(_window) != 0, "移除工作階段通知");
-            CheckCleanup(!secondHotkey || NativeInput.UnregisterHotKey(_window, 2) != 0, "移除強制返回快捷鍵");
-            CheckCleanup(!firstHotkey || NativeInput.UnregisterHotKey(_window, 1) != 0, "移除切換快捷鍵");
+            CheckCleanup(!_returnHotkey || NativeInput.UnregisterHotKey(_window, 2) != 0, "移除強制返回快捷鍵");
+            CheckCleanup(!_toggleHotkey || NativeInput.UnregisterHotKey(_window, 1) != 0, "移除切換快捷鍵");
             CheckCleanup(_surface == 0 || NativeInput.DestroyWindow(_surface) != 0, "移除捲動捕捉層");
             _surface = 0;
             _surfaceShown = false;
@@ -498,7 +534,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             Volatile.Write(ref _failureCause, cause);
         ReturnLocal(InputStopReason.HookFailure);
         if (first)
-            _ = Task.Run(() => Console.Error.WriteLine($"錯誤：輸入橋接已停用（{cause}；HRESULT 0x{exception.HResult:X8}）。Windows 輸入已放行，請 quit 後重新啟動。"));
+            _ = Task.Run(() => Console.Error.WriteLine($"錯誤：輸入橋接已停用（{cause}；HRESULT 0x{exception.HResult:X8}）。Windows 輸入已放行，請重新啟動 KeyHop。"));
     }
 
     private async Task MonitorAsync()
@@ -588,7 +624,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 return;
             if (!_capture.PrepareEntry() || !PhysicalKeysReleased())
             {
-                _ = Task.Run(() => Console.Error.WriteLine("未切換：請放開全部按鍵與滑鼠按鈕，再按 Ctrl+Alt+F9。"));
+                _ = Task.Run(() => Console.Error.WriteLine($"未切換：請放開全部按鍵與滑鼠按鈕，再按 {Shortcuts.ToggleText}。"));
                 return;
             }
             if (!NativeInput.IsDefaultInputDesktop())
@@ -668,7 +704,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         try
         {
             if (relay.IsActive)
-                Console.WriteLine($"實體輸入目的地：{target.Name}。Ctrl+Alt+F10 可立即返回 Windows。");
+                Console.WriteLine($"實體輸入目的地：{target.Name}。{Shortcuts.ReturnText} 可立即返回 Windows。");
             InputStopReason stopped = await relay.Stopped;
             string reason = stopped switch
             {
@@ -709,7 +745,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         }
     }
 
-    private static bool PhysicalKeysReleased()
+    internal static bool PhysicalKeysReleased()
     {
         for (int key = 1; key < 256; key++)
         {
@@ -790,6 +826,46 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         }
     }
 
+    private void ApplyPendingShortcuts()
+    {
+        var pending = Interlocked.Exchange(ref _pendingShortcuts, null);
+        if (pending is null)
+            return;
+        var previous = _capture.Shortcuts;
+        UnregisterHotkeys();
+        if (TryRegisterHotkeys(pending.Settings))
+        {
+            _capture.SetShortcuts(pending.Settings);
+            pending.Completion.TrySetResult();
+            return;
+        }
+        // The old pair is restored so a taken key never leaves the bridge without a way back.
+        UnregisterHotkeys();
+        bool restored = TryRegisterHotkeys(previous);
+        pending.Completion.TrySetException(new ProbeFailure(restored
+            ? $"無法註冊 {pending.Settings.ToggleText} 或 {pending.Settings.ReturnText}，可能已被其他程式占用；仍使用 {previous.ToggleText}、{previous.ReturnText}。"
+            : "無法註冊新的快捷鍵，也無法還原原本的快捷鍵。請結束後重新啟動 KeyHop；仍可用系統匣或視窗返回 Windows。"));
+    }
+
+    private bool TryRegisterHotkeys(ShortcutSettings shortcuts)
+    {
+        if (NativeInput.RegisterHotKey(_window, 1, 0x4003, (uint)shortcuts.ToggleVirtualKey) == 0)
+            return false;
+        _toggleHotkey = true;
+        if (NativeInput.RegisterHotKey(_window, 2, 0x4003, (uint)shortcuts.ReturnVirtualKey) == 0)
+            return false;
+        _returnHotkey = true;
+        return true;
+    }
+
+    private void UnregisterHotkeys()
+    {
+        if (_returnHotkey && NativeInput.UnregisterHotKey(_window, 2) != 0)
+            _returnHotkey = false;
+        if (_toggleHotkey && NativeInput.UnregisterHotKey(_window, 1) != 0)
+            _toggleHotkey = false;
+    }
+
     private nint HandleWindow(nint window, uint message, nuint wParam, nint lParam)
     {
         Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
@@ -811,10 +887,18 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 }
                 TrayAction(() => _tray?.Update(summary, notice));
                 return 0;
-            case TrayIcon.Callback when lParam is 0x202 or 0x205 && !IsRemote:
+            case ApplyShortcuts:
+                ApplyPendingShortcuts();
+                return 0;
+            case TrayIcon.Callback when lParam == 0x202 && !IsRemote:
+                OpenRequested?.Invoke();
+                return 0;
+            case TrayIcon.Callback when lParam == 0x205 && !IsRemote:
                 int command = 0;
                 TrayAction(() => command = _tray?.ShowMenu() ?? 0);
-                if (command == TrayIcon.AuthorizeCommand)
+                if (command == TrayIcon.OpenCommand)
+                    OpenRequested?.Invoke();
+                else if (command == TrayIcon.AuthorizeCommand)
                     AuthorizeRequested?.Invoke();
                 else if (command == TrayIcon.QuitCommand)
                     QuitRequested?.Invoke();
