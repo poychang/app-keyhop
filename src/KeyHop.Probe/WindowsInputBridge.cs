@@ -47,6 +47,9 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
     private NativeInput.Point _savedCursor;
     private NativeInput.Point _anchor;
     private InputEdge? _pendingEntryEdge;
+    private NativeInput.Point? _pendingEntryCursor;
+    private InputEdge _activeEntryEdge;
+    private int _snapToEntryEdge;
 
     private WindowsInputBridge(GattHidPeripheral? peripheral, bool verifyOnly)
     {
@@ -534,8 +537,16 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 _ = Task.Run(() => Console.Error.WriteLine("未切換：本階段僅支援一般互動桌面。"));
                 return;
             }
-            if (NativeInput.GetPhysicalCursorPos(out _savedCursor) == 0)
-                throw NativeInput.Error("讀取本機游標");
+            // A cursor still parked from an earlier entry is not the user's position; keep the saved one.
+            if (!_cursorParked)
+            {
+                if (_pendingEntryCursor is { } triggerCursor)
+                    _savedCursor = triggerCursor;
+                else if (NativeInput.GetPhysicalCursorPos(out _savedCursor) == 0)
+                    throw NativeInput.Error("讀取本機游標");
+            }
+            _pendingEntryCursor = null;
+            Volatile.Write(ref _snapToEntryEdge, 0);
             int width = NativeInput.GetSystemMetrics(0);
             int height = NativeInput.GetSystemMetrics(1);
             _anchor = new() { X = width / 2, Y = height / 2 };
@@ -550,6 +561,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             ShowSurface();
             InputEdge entryEdge = _pendingEntryEdge ?? SelectedEdge;
             _pendingEntryEdge = null;
+            _activeEntryEdge = entryEdge;
             lock (_switchGate)
             {
                 if (!IsAvailable || _localOperations != 0 || _pendingGeneration != Volatile.Read(ref _generation))
@@ -635,9 +647,24 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         _movingCursor = true;
         try
         {
-            if (NativeInput.SetPhysicalCursorPos(_savedCursor.X, _savedCursor.Y) == 0)
+            var restore = _savedCursor;
+            if (Volatile.Read(ref _snapToEntryEdge) != 0)
+            {
+                // Leaving the receiver through its edge re-enters Windows at the edge it was left from.
+                int left = NativeInput.GetSystemMetrics(76);
+                int top = NativeInput.GetSystemMetrics(77);
+                int width = NativeInput.GetSystemMetrics(78);
+                int height = NativeInput.GetSystemMetrics(79);
+                if (width > 0 && height > 0)
+                {
+                    restore.X = _activeEntryEdge == InputEdge.Left ? left : left + width - 1;
+                    restore.Y = Math.Clamp(restore.Y, top, top + height - 1);
+                }
+            }
+            if (NativeInput.SetPhysicalCursorPos(restore.X, restore.Y) == 0)
                 throw NativeInput.Error("還原本機游標");
             _cursorParked = false;
+            Volatile.Write(ref _snapToEntryEdge, 0);
         }
         finally { _movingCursor = false; }
     }
@@ -680,6 +707,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 _capture.CancelEntry();
                 _edgeSwitch.Reset();
                 _pendingEntryEdge = null;
+                _pendingEntryCursor = null;
                 RestoreLocalPresentation();
                 return 0;
             case 0x00FF:
@@ -733,6 +761,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         if (_capture.TakeEntryRequest())
         {
             _pendingEntryEdge = SelectedEdge;
+            _pendingEntryCursor = null;
             Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
         }
         return route.Suppress;
@@ -776,6 +805,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         if (!_capture.RequestEntry(remote: false) || !_capture.TakeEntryRequest())
             return;
         _pendingEntryEdge = edge;
+        _pendingEntryCursor = cursor;
         Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
     }
 
@@ -806,7 +836,10 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
             if (Volatile.Read(ref _localOperations) != 0)
                 _capture.CancelEntry();
             if (_capture.TakeEntryRequest())
+            {
+                _pendingEntryCursor = null;
                 Post(BeginEntry, unchecked((nuint)(uint)Volatile.Read(ref _generation)));
+            }
             return route.Suppress;
         }
         if (!remote || relay is null)
@@ -819,6 +852,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 int y = data.Position.Y - _anchor.Y;
                 if (_edgeSwitch.ObserveRemote(x, y))
                 {
+                    Volatile.Write(ref _snapToEntryEdge, 1);
                     ReturnLocal(InputStopReason.Returned);
                     return true;
                 }
