@@ -7,9 +7,7 @@ public sealed class EdgeSwitchTrackerTests
 {
     [Theory]
     [InlineData(InputEdge.Left, 0, 50, -47, 0, -1, 0)]
-    [InlineData(InputEdge.Top, 50, 0, 0, -47, 0, -1)]
     [InlineData(InputEdge.Right, 99, 50, 47, 0, 1, 0)]
-    [InlineData(InputEdge.Bottom, 50, 99, 0, 47, 0, 1)]
     public void LocalEntryRequiresSustainedMovementIntoSelectedEdge(
         InputEdge edge, int cursorX, int cursorY, int firstX, int firstY, int secondX, int secondY)
     {
@@ -34,9 +32,7 @@ public sealed class EdgeSwitchTrackerTests
 
     [Theory]
     [InlineData(InputEdge.Left, 0, 50, -10, 0, 0, 1)]
-    [InlineData(InputEdge.Top, 50, 0, 0, -10, 1, 0)]
     [InlineData(InputEdge.Right, 99, 50, 10, 0, 0, -1)]
-    [InlineData(InputEdge.Bottom, 50, 99, 0, 10, -1, 0)]
     public void PerpendicularJitterDoesNotDiscardOutwardPush(
         InputEdge edge, int cursorX, int cursorY, int outX, int outY, int jitterX, int jitterY)
     {
@@ -75,9 +71,7 @@ public sealed class EdgeSwitchTrackerTests
 
     [Theory]
     [InlineData(InputEdge.Left, 1, 0)]
-    [InlineData(InputEdge.Top, 0, 1)]
     [InlineData(InputEdge.Right, -1, 0)]
-    [InlineData(InputEdge.Bottom, 0, -1)]
     public void RemoteReturnUsesOppositeEdgeAndRequiresSustainedPush(
         InputEdge enteredEdge, int outwardX, int outwardY)
     {
@@ -105,8 +99,6 @@ public sealed class EdgeSwitchTrackerTests
     [Theory]
     [InlineData(InputEdge.Left, 1, 0)]
     [InlineData(InputEdge.Right, -1, 0)]
-    [InlineData(InputEdge.Top, 0, 1)]
-    [InlineData(InputEdge.Bottom, 0, -1)]
     public void EntryPositioningMovesReceiverCursorToTheOppositeEdge(InputEdge entered, int signX, int signY)
     {
         var (x, y) = EdgeSwitchTracker.EntryPositioning(entered);

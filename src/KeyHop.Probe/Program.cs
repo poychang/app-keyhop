@@ -148,9 +148,7 @@ internal static class Program
     private static string DescribeEdge(InputEdge edge) => edge switch
     {
         InputEdge.Left => "左側",
-        InputEdge.Top => "上側",
         InputEdge.Right => "右側",
-        InputEdge.Bottom => "下側",
         _ => throw new ArgumentOutOfRangeException(nameof(edge))
     };
 
@@ -158,12 +156,8 @@ internal static class Program
     {
         if (value.Equals("left", StringComparison.OrdinalIgnoreCase))
             edge = InputEdge.Left;
-        else if (value.Equals("top", StringComparison.OrdinalIgnoreCase))
-            edge = InputEdge.Top;
         else if (value.Equals("right", StringComparison.OrdinalIgnoreCase))
             edge = InputEdge.Right;
-        else if (value.Equals("bottom", StringComparison.OrdinalIgnoreCase))
-            edge = InputEdge.Bottom;
         else
         {
             edge = default;
@@ -256,10 +250,10 @@ internal static class Program
                         Console.WriteLine($"切換邊緣已設為：{DescribeEdge(edge)}。");
                         break;
                     case ["edge", ..]:
-                        throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge <left|top|right|bottom> 設定切換邊緣。設定只套用於目前橋接程序。");
+                        throw new ProbeFailure("edge 用法：edge 查看目前邊緣；edge <left|right> 設定切換邊緣。設定只套用於目前橋接程序。");
                     default:
                         bridge?.ReturnLocal();
-                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [left|top|right|bottom]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
+                        Console.Error.WriteLine("錯誤：無法辨識指令。可用指令：receivers、authorize <編號>、remember、status、local、edge [left|right]、text、move [X Y]、click、wheel [刻度]、release、forget、quit。");
                         break;
                 }
             }
@@ -424,7 +418,7 @@ internal static class Program
               status            查看接收端狀態
               local             立即返回 Windows，然後等待遠端放開報告結束
               edge              查看目前切換邊緣（bridge）
-              edge <方向>       設定 left、top、right 或 bottom（bridge，本次執行有效）
+              edge <方向>       設定 left 或 right（bridge，本次執行有效）
               text              測試固定文字 KeyHop
               move              四方向小圈，每段間隔 1 秒，總位移量為 0
               move <X> <Y>      相對移動後停住，不點擊；正 X 向右、正 Y 向下

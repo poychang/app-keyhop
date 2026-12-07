@@ -3,9 +3,7 @@ namespace KeyHop.Core;
 public enum InputEdge
 {
     Left,
-    Top,
-    Right,
-    Bottom
+    Right
 }
 
 public sealed class EdgeSwitchTracker
@@ -31,8 +29,6 @@ public sealed class EdgeSwitchTracker
     {
         InputEdge.Left => (EntryPositioningDistance, 0),
         InputEdge.Right => (-EntryPositioningDistance, 0),
-        InputEdge.Top => (0, EntryPositioningDistance),
-        InputEdge.Bottom => (0, -EntryPositioningDistance),
         _ => throw new ArgumentOutOfRangeException(nameof(enteredEdge))
     };
 
@@ -43,26 +39,24 @@ public sealed class EdgeSwitchTracker
         bool atEdge = edge switch
         {
             InputEdge.Left => cursorX <= 0,
-            InputEdge.Top => cursorY <= 0,
             InputEdge.Right => cursorX >= width - 1,
-            InputEdge.Bottom => cursorY >= height - 1,
             _ => throw new ArgumentOutOfRangeException(nameof(edge))
         };
-        if (!atEdge || MovesInward(deltaX, deltaY, edge))
+        if (!atEdge || MovesInward(deltaX, edge))
         {
             ResetLocalPush();
             return false;
         }
 
         // Real devices interleave small sideways-only reports while pushing, so those must not discard the push.
-        _localLateralDistance += LateralDistance(deltaX, deltaY, edge);
+        _localLateralDistance += LateralDistance(deltaY);
         if (_localLateralDistance > MaxLateralDrift)
         {
             ResetLocalPush();
             return false;
         }
 
-        int outward = OutwardDistance(deltaX, deltaY, edge);
+        int outward = OutwardDistance(deltaX, edge);
         if (outward == 0)
             return false;
 
@@ -79,18 +73,8 @@ public sealed class EdgeSwitchTracker
         _remoteWidth = width;
         _remoteHeight = height;
         _remoteExitEdge = Opposite(enteredEdge);
-        _remoteX = _remoteExitEdge switch
-        {
-            InputEdge.Left => 0,
-            InputEdge.Right => width - 1,
-            _ => Math.Clamp(cursorX, 0, width - 1)
-        };
-        _remoteY = _remoteExitEdge switch
-        {
-            InputEdge.Top => 0,
-            InputEdge.Bottom => height - 1,
-            _ => Math.Clamp(cursorY, 0, height - 1)
-        };
+        _remoteX = _remoteExitEdge == InputEdge.Left ? 0 : width - 1;
+        _remoteY = Math.Clamp(cursorY, 0, height - 1);
         ResetRemotePush();
         ResetLocalPush();
         _remote = true;
@@ -104,25 +88,23 @@ public sealed class EdgeSwitchTracker
         bool atExit = _remoteExitEdge switch
         {
             InputEdge.Left => _remoteX == 0,
-            InputEdge.Top => _remoteY == 0,
             InputEdge.Right => _remoteX == _remoteWidth - 1,
-            InputEdge.Bottom => _remoteY == _remoteHeight - 1,
             _ => false
         };
-        if (!atExit || MovesInward(deltaX, deltaY, _remoteExitEdge))
+        if (!atExit || MovesInward(deltaX, _remoteExitEdge))
         {
             ResetRemotePush();
         }
         else
         {
-            _remoteLateralDistance += LateralDistance(deltaX, deltaY, _remoteExitEdge);
+            _remoteLateralDistance += LateralDistance(deltaY);
             if (_remoteLateralDistance > MaxLateralDrift)
             {
                 ResetRemotePush();
             }
             else
             {
-                int outward = OutwardDistance(deltaX, deltaY, _remoteExitEdge);
+                int outward = OutwardDistance(deltaX, _remoteExitEdge);
                 if (outward > 0)
                 {
                     _remotePushDistance = AddUpToThreshold(_remotePushDistance, outward);
@@ -161,36 +143,27 @@ public sealed class EdgeSwitchTracker
         _localLateralDistance = 0;
     }
 
-    private static bool MovesInward(int deltaX, int deltaY, InputEdge edge) => edge switch
+    private static bool MovesInward(int deltaX, InputEdge edge) => edge switch
     {
         InputEdge.Left => deltaX > 0,
-        InputEdge.Top => deltaY > 0,
         InputEdge.Right => deltaX < 0,
-        InputEdge.Bottom => deltaY < 0,
         _ => false
     };
 
-    private static int LateralDistance(int deltaX, int deltaY, InputEdge edge)
-    {
-        long lateral = edge is InputEdge.Left or InputEdge.Right ? Math.Abs((long)deltaY) : Math.Abs((long)deltaX);
-        return (int)Math.Min(lateral, MaxLateralDrift + 1L);
-    }
+    private static int LateralDistance(int deltaY) =>
+        (int)Math.Min(Math.Abs((long)deltaY), MaxLateralDrift + 1L);
 
     private static InputEdge Opposite(InputEdge edge) => edge switch
     {
         InputEdge.Left => InputEdge.Right,
-        InputEdge.Top => InputEdge.Bottom,
         InputEdge.Right => InputEdge.Left,
-        InputEdge.Bottom => InputEdge.Top,
         _ => throw new ArgumentOutOfRangeException(nameof(edge))
     };
 
-    private static int OutwardDistance(int deltaX, int deltaY, InputEdge edge) => edge switch
+    private static int OutwardDistance(int deltaX, InputEdge edge) => edge switch
     {
         InputEdge.Left when deltaX < 0 => (int)Math.Min(-(long)deltaX, RequiredPushDistance),
-        InputEdge.Top when deltaY < 0 => (int)Math.Min(-(long)deltaY, RequiredPushDistance),
         InputEdge.Right when deltaX > 0 => Math.Min(deltaX, RequiredPushDistance),
-        InputEdge.Bottom when deltaY > 0 => Math.Min(deltaY, RequiredPushDistance),
         _ => 0
     };
 

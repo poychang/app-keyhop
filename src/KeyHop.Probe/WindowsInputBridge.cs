@@ -60,7 +60,7 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
 
     public void SetEdge(InputEdge edge)
     {
-        if (edge is not (InputEdge.Left or InputEdge.Top or InputEdge.Right or InputEdge.Bottom))
+        if (edge is not (InputEdge.Left or InputEdge.Right))
             throw new ArgumentOutOfRangeException(nameof(edge));
         if (IsRemote)
             throw new ProbeFailure("請先返回 Windows，再變更切換邊緣。");
