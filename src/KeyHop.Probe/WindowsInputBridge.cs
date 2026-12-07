@@ -701,6 +701,12 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
         if (NativeInput.SetWindowPos(_surface, -1, _anchor.X - SurfaceRadius, _anchor.Y - SurfaceRadius,
                 2 * SurfaceRadius, 2 * SurfaceRadius, 0x0010 | 0x0040) == 0)
             throw NativeInput.Error("顯示捲動捕捉層");
+        // Cursor shape is only refreshed on mouse movement, which is suppressed while remote, so hide it now
+        // and re-issue the park position to make Windows ask the surface for its cursor.
+        NativeInput.SetCursor(0);
+        _movingCursor = true;
+        try { _ = NativeInput.SetPhysicalCursorPos(_anchor.X, _anchor.Y); }
+        finally { _movingCursor = false; }
     }
 
     private void HideSurface()
@@ -743,6 +749,10 @@ internal sealed class WindowsInputBridge : IAsyncDisposable
                 return 0;
             case 0x0021:
                 return 3;
+            case 0x0020 when window == _surface:
+                // The remote cursor is on the receiver; the parked local one must not show, e.g. as a busy cursor.
+                NativeInput.SetCursor(0);
+                return 1;
             case 0x0312:
                 // A registered hotkey arriving here bypassed our keyboard hook; do not capture again.
                 RecordFailure(new InvalidOperationException("Keyboard hook did not handle the shortcut."), "切換快捷鍵未經鍵盤 Hook");
